@@ -106,7 +106,8 @@ const DefaultNotificationDebounce = 3 * time.Second
 //
 // This is independent of observational pane detection in AgentsConfig. SSE and
 // hook ingest report idle, question, and permission events from agent servers;
-// the dashboard classifier still only looks at tmux pane contents.
+// the dashboard classifier still only looks at tmux pane contents. Quota alerts
+// ingested from muxplane are delivered to providers and are not agent activity.
 type NotificationsConfig struct {
 	Enabled           bool                         `json:"enabled"`
 	Debounce          Duration                     `json:"debounce"`

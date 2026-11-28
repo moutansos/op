@@ -425,7 +425,10 @@ Windows shell until the pane is restarted.
 `op serve` can watch OpenCode 1's `/global/event` SSE stream, OpenCode 2's `/api/event` stream, and
 accept hook payloads from Claude Code, Grok, Codex, and Copilot CLI, then push Discord, Microsoft
 Teams, generic webhook, or parent-instance notifications when a session becomes idle, asks a
-question, or needs permission.
+question, or needs permission. `POST /v1/notify` also accepts a `quota` notification from muxplane.
+Each `quotas` entry is one provider quota class (`low` or `out`) after subscriptions have already
+been pooled. Discord, Teams, and parent providers deliver that card. The generic webhook forwards
+it as event `quota` rather than a session event, and it is not stored as agent activity.
 
 This is independent of observational pane detection. SSE reports accurate idle/question/permission
 transitions for OpenCode server-mode sessions, including those with no tmux pane. The dashboard

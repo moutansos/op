@@ -58,7 +58,9 @@ func (n *Notifier) Send(ctx context.Context, notification Notification) error {
 	if strings.TrimSpace(notification.Hostname) == "" {
 		notification.Hostname = n.hostname
 	}
-	if ctx.Value(observedContextKey{}) != true && notification.Hops == 0 {
+	// Quota alerts are account capacity, not an agent session. Observing them
+	// would invent a native session from the synthetic quota id.
+	if notification.Type != TypeQuota && ctx.Value(observedContextKey{}) != true && notification.Hops == 0 {
 		n.Observe(notificationObservation(notification, CoverageNotificationOnly))
 	}
 	if ignored := n.matchIgnoredDirectory(notification.ProjectDirectory); ignored != "" {

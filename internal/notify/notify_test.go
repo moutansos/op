@@ -591,6 +591,90 @@ func TestGrokSessionTitleFromSummary(t *testing.T) {
 	}
 }
 
+func TestParseQuotaAlert(t *testing.T) {
+	notification, err := ParseNotifyBody(map[string]any{
+		"type":     "quota",
+		"source":   "muxplane",
+		"hostname": "dev1",
+		"quotas": []any{
+			map[string]any{"provider": "claude", "class": "5-hour", "state": "out", "remaining": float64(0), "accounts": float64(2), "resetsAt": "2026-11-27T18:00:00Z"},
+			map[string]any{"provider": "claude", "class": "Weekly", "state": "low", "remaining": float64(4), "accounts": float64(2)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notification.Type != TypeQuota || notification.Source != SourceMuxplane || notification.SessionID != "quota" || len(notification.Quotas) != 2 {
+		t.Fatalf("notification = %+v", notification)
+	}
+	if notification.Quotas[0].State != QuotaOut || notification.Quotas[0].Accounts != 2 || notification.Quotas[0].ResetsAt.IsZero() {
+		t.Fatalf("exhausted = %+v", notification.Quotas[0])
+	}
+	if _, err := ParseNotifyBody(map[string]any{"type": "quota", "quotas": []any{}}); err == nil {
+		t.Fatal("empty quotas was accepted")
+	}
+}
+
+func TestDiscordQuotaEmbedIsOneCard(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	provider := &discordProvider{client: server.Client(), webhookURL: server.URL}
+	err := provider.Send(context.Background(), Notification{
+		Type: TypeQuota, Source: SourceMuxplane, Hostname: "dev1", Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+		Quotas: []QuotaClass{
+			{Provider: "claude", Class: "5-hour", State: QuotaOut, Remaining: 0, Accounts: 2},
+			{Provider: "codex", Class: "Weekly", State: QuotaLow, Remaining: 8, Accounts: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["username"] != "Muxplane · dev1" {
+		t.Fatalf("username = %#v", body["username"])
+	}
+	if _, ok := body["components"]; ok {
+		t.Fatal("quota card should not offer a session link")
+	}
+	embeds, _ := body["embeds"].([]any)
+	embed, _ := embeds[0].(map[string]any)
+	if embed["title"] != "Quota · 2 classes" || embed["color"] != float64(0xed4245) {
+		t.Fatalf("embed = %#v", embed)
+	}
+	fields, _ := embed["fields"].([]any)
+	if len(fields) != 2 {
+		t.Fatalf("fields = %#v", fields)
+	}
+}
+
+func TestWebhookQuotaIsNotASessionEvent(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	provider := &webhookProvider{client: server.Client(), url: server.URL, method: http.MethodPost}
+	err := provider.Send(context.Background(), Notification{
+		Type: TypeQuota, Source: SourceMuxplane, SessionID: "quota",
+		Quotas: []QuotaClass{{Provider: "claude", Class: "5-hour", State: QuotaOut, Remaining: 0, Accounts: 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quotas, _ := body["quotas"].([]any)
+	if body["event"] != "quota" || len(quotas) != 1 {
+		t.Fatalf("webhook body = %#v", body)
+	}
+}
+
 func TestIngestNotifyHandler(t *testing.T) {
 	var sent Notification
 	ingest := NewIngest(recordingSender{send: func(n Notification) { sent = n }}, nil)

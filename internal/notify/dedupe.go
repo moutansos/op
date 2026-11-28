@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -85,6 +86,18 @@ func dedupeKey(notification Notification) string {
 		return base + ":" + notification.PermissionType + ":" + notification.PermissionTitle
 	case TypeQuestion:
 		return base + ":" + notification.Question
+	case TypeQuota:
+		var classes strings.Builder
+		classes.WriteString(base)
+		for _, quota := range notification.Quotas {
+			classes.WriteByte(':')
+			classes.WriteString(quota.Provider)
+			classes.WriteByte('/')
+			classes.WriteString(quota.Class)
+			classes.WriteByte('=')
+			classes.WriteString(string(quota.State))
+		}
+		return classes.String()
 	default:
 		return base
 	}

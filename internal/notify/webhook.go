@@ -26,6 +26,10 @@ func (p *webhookProvider) Send(ctx context.Context, notification Notification) e
 		event = "session.question"
 	case TypePermission:
 		event = "session.permission"
+	case TypeQuota:
+		// Keep this distinct from session.idle. Muxplane is usually the webhook
+		// target, and a quota alert is not an agent becoming idle.
+		event = "quota"
 	}
 	source := notification.Source
 	if source == "" {
@@ -59,6 +63,9 @@ func (p *webhookProvider) Send(ctx context.Context, notification Notification) e
 	}
 	if len(notification.Choices) > 0 {
 		body["choices"] = notification.Choices
+	}
+	if notification.Type == TypeQuota {
+		body["quotas"] = notification.Quotas
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
