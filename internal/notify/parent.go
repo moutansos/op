@@ -58,6 +58,9 @@ func (p *parentProvider) Send(ctx context.Context, notification Notification) er
 	if len(notification.Choices) > 0 {
 		body["choices"] = notification.Choices
 	}
+	if len(notification.Quotas) > 0 {
+		body["quotas"] = notification.Quotas
+	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err

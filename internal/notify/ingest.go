@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -120,11 +121,17 @@ func writeIngestError(w http.ResponseWriter, status int, message string) {
 
 func ParseNotifyBody(body map[string]any) (Notification, error) {
 	kind, _ := body["type"].(string)
-	if kind != string(TypeIdle) && kind != string(TypeQuestion) && kind != string(TypePermission) {
-		return Notification{}, errString(`type must be "idle", "question", or "permission"`)
+	switch kind {
+	case string(TypeIdle), string(TypeQuestion), string(TypePermission), string(TypeQuota):
+	default:
+		return Notification{}, errString(`type must be "idle", "question", "permission", or "quota"`)
 	}
 	sessionID, _ := body["sessionId"].(string)
-	if sessionID == "" {
+	if kind == string(TypeQuota) {
+		if sessionID == "" {
+			sessionID = "quota"
+		}
+	} else if sessionID == "" {
 		return Notification{}, errString("sessionId is required and must be a string")
 	}
 	notification := Notification{
@@ -140,8 +147,18 @@ func ParseNotifyBody(body map[string]any) (Notification, error) {
 		notification.SessionTitle = sessionID
 	}
 	switch source := stringField(body, "source"); source {
-	case string(SourceClaudeCode), string(SourceOpenCode), string(SourceOpenCode2), string(SourceGrokCode), string(SourceCodex), string(SourceCopilotCLI):
+	case string(SourceClaudeCode), string(SourceOpenCode), string(SourceOpenCode2), string(SourceGrokCode), string(SourceCodex), string(SourceCopilotCLI), string(SourceMuxplane):
 		notification.Source = Source(source)
+	}
+	if notification.Type == TypeQuota {
+		quotas, err := parseQuotas(body["quotas"])
+		if err != nil {
+			return Notification{}, err
+		}
+		notification.Quotas = quotas
+		if notification.SessionTitle == "" || notification.SessionTitle == "quota" {
+			notification.SessionTitle = "Quota"
+		}
 	}
 	if raw, ok := body["timestamp"].(string); ok && raw != "" {
 		if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
@@ -194,6 +211,47 @@ func asInt(value any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func parseQuotas(value any) ([]QuotaClass, error) {
+	raw, ok := value.([]any)
+	if !ok || len(raw) == 0 {
+		return nil, errString("quotas must be a non-empty array")
+	}
+	quotas := make([]QuotaClass, 0, len(raw))
+	for _, item := range raw {
+		fields, ok := item.(map[string]any)
+		if !ok {
+			return nil, errString("quotas entries must be objects")
+		}
+		provider := strings.TrimSpace(stringField(fields, "provider"))
+		class := strings.TrimSpace(stringField(fields, "class"))
+		state := QuotaState(strings.TrimSpace(stringField(fields, "state")))
+		if provider == "" || class == "" || (state != QuotaLow && state != QuotaOut) {
+			return nil, errString(`quota entries need provider, class, and state "low" or "out"`)
+		}
+		remaining, ok := fields["remaining"].(float64)
+		if !ok || math.IsNaN(remaining) || math.IsInf(remaining, 0) {
+			return nil, errString("quota remaining must be a number")
+		}
+		accounts, _ := asInt(fields["accounts"])
+		if accounts < 1 {
+			accounts = 1
+		}
+		quota := QuotaClass{Provider: provider, Class: class, State: state, Remaining: remaining, Accounts: accounts}
+		if rawTime := strings.TrimSpace(stringField(fields, "resetsAt")); rawTime != "" {
+			parsed, err := time.Parse(time.RFC3339Nano, rawTime)
+			if err != nil {
+				parsed, err = time.Parse(time.RFC3339, rawTime)
+			}
+			if err != nil {
+				return nil, errString("quota resetsAt must be RFC3339")
+			}
+			quota.ResetsAt = parsed
+		}
+		quotas = append(quotas, quota)
+	}
+	return quotas, nil
 }
 
 func parseChoices(values []any) []Choice {

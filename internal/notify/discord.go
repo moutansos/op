@@ -24,6 +24,9 @@ type discordProvider struct {
 func (p *discordProvider) Type() string { return "discord" }
 
 func (p *discordProvider) Send(ctx context.Context, notification Notification) error {
+	if notification.Type == TypeQuota {
+		return p.sendQuota(ctx, notification)
+	}
 	source := notification.Source
 	if source == "" {
 		source = SourceOpenCode
@@ -83,6 +86,40 @@ func (p *discordProvider) Send(ctx context.Context, notification Notification) e
 				},
 			},
 		}
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return postJSON(ctx, p.client, p.webhookURL, nil, payload)
+}
+
+func (p *discordProvider) sendQuota(ctx context.Context, notification Notification) error {
+	source := notification.Source
+	if source == "" {
+		source = SourceMuxplane
+	}
+	color := 0xffa500
+	if quotaAnyOut(notification.Quotas) {
+		color = 0xed4245
+	}
+	fields := make([]map[string]any, 0, len(notification.Quotas))
+	for _, quota := range notification.Quotas {
+		fields = append(fields, map[string]any{
+			"name":   providerName(quota.Provider) + " · " + quota.Class,
+			"value":  truncate(quota.Status(), 1024),
+			"inline": false,
+		})
+	}
+	body := map[string]any{
+		"username": source.Label() + " · " + displayHostname(notification.Hostname),
+		"embeds": []any{map[string]any{
+			"title":     truncate(quotaTitle(notification.Quotas), 256),
+			"color":     color,
+			"fields":    fields,
+			"timestamp": notification.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+			"footer":    map[string]any{"text": "Pooled quota"},
+		}},
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

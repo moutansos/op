@@ -2,6 +2,7 @@ package notify
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ const (
 	TypeIdle       Type = "idle"
 	TypeQuestion   Type = "question"
 	TypePermission Type = "permission"
+	TypeQuota      Type = "quota"
 )
 
 type Source string
@@ -24,7 +26,27 @@ const (
 	SourceGrokCode   Source = "grok-code"
 	SourceCodex      Source = "codex"
 	SourceCopilotCLI Source = "copilot-cli"
+	SourceMuxplane   Source = "muxplane"
 )
+
+// QuotaState is a pooled quota class that is about to run out or already has.
+type QuotaState string
+
+const (
+	QuotaLow QuotaState = "low"
+	QuotaOut QuotaState = "out"
+)
+
+// QuotaClass is one provider quota class after subscriptions have been pooled.
+// Remaining is the percent left on the fullest subscription in that class.
+type QuotaClass struct {
+	Provider  string     `json:"provider"`
+	Class     string     `json:"class"`
+	State     QuotaState `json:"state"`
+	Remaining float64    `json:"remaining"`
+	Accounts  int        `json:"accounts"`
+	ResetsAt  time.Time  `json:"resetsAt,omitempty"`
+}
 
 type Choice struct {
 	Label       string `json:"label"`
@@ -32,20 +54,21 @@ type Choice struct {
 }
 
 type Notification struct {
-	Type             Type      `json:"type"`
-	Source           Source    `json:"source,omitempty"`
-	SessionID        string    `json:"sessionId"`
-	SessionTitle     string    `json:"sessionTitle"`
-	ProjectID        string    `json:"projectId"`
-	ProjectDirectory string    `json:"projectDirectory"`
-	DesktopURL       string    `json:"desktopUrl"`
-	Timestamp        time.Time `json:"timestamp"`
-	Hostname         string    `json:"hostname,omitempty"`
-	Hops             int       `json:"hops,omitempty"`
-	Question         string    `json:"question,omitempty"`
-	PermissionTitle  string    `json:"permissionTitle,omitempty"`
-	PermissionType   string    `json:"permissionType,omitempty"`
-	Choices          []Choice  `json:"choices,omitempty"`
+	Type             Type         `json:"type"`
+	Source           Source       `json:"source,omitempty"`
+	SessionID        string       `json:"sessionId"`
+	SessionTitle     string       `json:"sessionTitle"`
+	ProjectID        string       `json:"projectId"`
+	ProjectDirectory string       `json:"projectDirectory"`
+	DesktopURL       string       `json:"desktopUrl"`
+	Timestamp        time.Time    `json:"timestamp"`
+	Hostname         string       `json:"hostname,omitempty"`
+	Hops             int          `json:"hops,omitempty"`
+	Question         string       `json:"question,omitempty"`
+	PermissionTitle  string       `json:"permissionTitle,omitempty"`
+	PermissionType   string       `json:"permissionType,omitempty"`
+	Choices          []Choice     `json:"choices,omitempty"`
+	Quotas           []QuotaClass `json:"quotas,omitempty"`
 }
 
 func (s Source) Label() string {
@@ -60,9 +83,62 @@ func (s Source) Label() string {
 		return "Copilot CLI"
 	case SourceOpenCode2:
 		return "OpenCode 2"
+	case SourceMuxplane:
+		return "Muxplane"
 	default:
 		return "OpenCode"
 	}
+}
+
+func providerName(id string) string {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "claude":
+		return "Claude"
+	case "codex":
+		return "Codex"
+	case "xai":
+		return "xAI"
+	case "copilot":
+		return "Copilot"
+	default:
+		if id == "" {
+			return "Quota"
+		}
+		return id
+	}
+}
+
+// Status is the single-class text used in Discord, Teams, and the dedupe summary.
+func (q QuotaClass) Status() string {
+	status := "About to run out"
+	if q.State == QuotaOut {
+		status = "Has run out"
+	}
+	subs := fmt.Sprintf("%d subscriptions", q.Accounts)
+	if q.Accounts == 1 {
+		subs = "1 subscription"
+	}
+	line := fmt.Sprintf("%s · %.0f%% left · %s", status, q.Remaining, subs)
+	if !q.ResetsAt.IsZero() {
+		line += " · resets " + q.ResetsAt.Local().Format("Mon 3:04 PM")
+	}
+	return line
+}
+
+func quotaTitle(quotas []QuotaClass) string {
+	if len(quotas) == 1 {
+		return providerName(quotas[0].Provider) + " · " + quotas[0].Class
+	}
+	return fmt.Sprintf("Quota · %d classes", len(quotas))
+}
+
+func quotaAnyOut(quotas []QuotaClass) bool {
+	for _, quota := range quotas {
+		if quota.State == QuotaOut {
+			return true
+		}
+	}
+	return false
 }
 
 func displayHostname(hostname string) string {

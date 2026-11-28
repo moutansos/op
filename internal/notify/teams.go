@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 )
 
@@ -14,6 +15,9 @@ type teamsProvider struct {
 func (p *teamsProvider) Type() string { return "msteams" }
 
 func (p *teamsProvider) Send(ctx context.Context, notification Notification) error {
+	if notification.Type == TypeQuota {
+		return p.sendQuota(ctx, notification)
+	}
 	name := projectName(notification.ProjectDirectory)
 	if name == "" {
 		name = "project"
@@ -58,6 +62,49 @@ func (p *teamsProvider) Send(ctx context.Context, notification Notification) err
 		"type": "message",
 		"attachments": []any{
 			map[string]any{"contentType": "application/vnd.microsoft.card.adaptive", "content": content},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return postJSON(ctx, p.client, p.webhookURL, nil, payload)
+}
+
+func (p *teamsProvider) sendQuota(ctx context.Context, notification Notification) error {
+	source := notification.Source
+	if source == "" {
+		source = SourceMuxplane
+	}
+	color := "warning"
+	if quotaAnyOut(notification.Quotas) {
+		color = "attention"
+	}
+	facts := []any{
+		map[string]string{"title": "Source", "value": source.Label()},
+		map[string]string{"title": "Host", "value": displayHostname(notification.Hostname)},
+	}
+	body := []any{
+		map[string]any{"type": "TextBlock", "size": "Large", "weight": "Bolder", "text": quotaTitle(notification.Quotas), "style": "heading", "color": color},
+		map[string]any{"type": "FactSet", "facts": facts},
+	}
+	for _, quota := range notification.Quotas {
+		body = append(body, map[string]any{
+			"type": "TextBlock", "wrap": true, "spacing": "Medium",
+			"text": fmt.Sprintf("**%s · %s:** %s", providerName(quota.Provider), quota.Class, quota.Status()),
+		})
+	}
+	payload, err := json.Marshal(map[string]any{
+		"type": "message",
+		"attachments": []any{
+			map[string]any{
+				"contentType": "application/vnd.microsoft.card.adaptive",
+				"content": map[string]any{
+					"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+					"type":    "AdaptiveCard",
+					"version": "1.4",
+					"body":    body,
+				},
+			},
 		},
 	})
 	if err != nil {
