@@ -1129,7 +1129,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		contains   []string
 	}{
 		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: []string{"display-popup", m.config.TreeCommand}},
-		{table: "prefix", key: "P", command: []string{"display-popup", "-E", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: []string{"display-popup", "pane_current_path", m.config.PullRequestCommand}},
+		{table: "prefix", key: "P", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: []string{"display-popup", "pane_current_path", m.config.PullRequestCommand}},
 	}
 	for _, binding := range bindings {
 		current, exists, err := m.client.KeyBinding(ctx, binding.table, binding.key)

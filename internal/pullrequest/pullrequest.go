@@ -12,10 +12,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/moutansos/op/internal/domain"
 )
@@ -40,7 +42,11 @@ const (
 type Workspace struct {
 	Directory string
 	Branch    string
-	Dirty     bool
+	// UpstreamBranch is the branch on Remote that Branch tracks, if any.
+	UpstreamBranch string
+	Dirty          bool
+	// Remote hosts the pull requests: gh's resolved base remote, the current
+	// branch's remote, origin, or the only remote.
 	Remote    string
 	RemoteURL string
 	Host      string
@@ -58,22 +64,25 @@ type Checks struct {
 func (c Checks) Total() int { return c.Passed + c.Failed + c.Pending }
 
 type PullRequest struct {
-	Number         int
-	Title          string
-	State          string
-	Author         string
-	URL            string
-	Body           string
-	HeadBranch     string
-	BaseBranch     string
-	Draft          bool
-	Mergeable      string
-	ReviewDecision string
-	Checks         Checks
-	Additions      int
-	Deletions      int
-	ChangedFiles   int
-	UpdatedAt      time.Time
+	Number     int
+	Title      string
+	State      string
+	Author     string
+	URL        string
+	Body       string
+	HeadBranch string
+	BaseBranch string
+	// HeadCommit and CrossRepository are reported by GitHub only.
+	HeadCommit      string
+	CrossRepository bool
+	Draft           bool
+	Mergeable       string
+	ReviewDecision  string
+	Checks          Checks
+	Additions       int
+	Deletions       int
+	ChangedFiles    int
+	UpdatedAt       time.Time
 }
 
 // Snapshot is the workspace and its open pull requests. Current indexes the
@@ -90,6 +99,10 @@ type MergeRequest struct {
 	BaseBranch   string
 	Method       MergeMethod
 	DeleteBranch bool
+	// HeadCommit pins the merge to the commit the user reviewed when known.
+	HeadCommit string
+	// CrossRepository heads live in a fork, so their branches are never deleted.
+	CrossRepository bool
 }
 
 // MergeResult reports what happened after the forge accepted the merge.
@@ -134,6 +147,13 @@ func (execRunner) Run(ctx context.Context, command Command) ([]byte, error) {
 	cmd.Dir = command.Directory
 	// A popup has no way to answer credential or confirmation prompts.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1", "NO_COLOR=1")
+	if os.Getenv("GIT_SSH_COMMAND") == "" {
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	if command.Name == "git" {
+		// Some failures are recognized by git's English messages.
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 2 * time.Second
 	var stdout, stderr bytes.Buffer
@@ -177,15 +197,26 @@ func (c *Client) Load(ctx context.Context) (Snapshot, error) {
 		return Snapshot{Workspace: workspace, Current: -1}, err
 	}
 	snapshot := Snapshot{Workspace: workspace, PullRequests: pulls, Current: -1}
-	if workspace.Branch != "" {
-		for index, pull := range pulls {
-			if pull.HeadBranch == workspace.Branch {
-				snapshot.Current = index
-				break
-			}
+	for index, pull := range pulls {
+		if workspace.IsHead(pull) {
+			snapshot.Current = index
+			break
 		}
 	}
 	return snapshot, nil
+}
+
+// IsHead reports whether the checked-out branch is the pull request's head.
+// A fork's head can share a branch name with an unrelated local branch, so
+// cross-repository pull requests never match.
+func (w Workspace) IsHead(pull PullRequest) bool {
+	if w.Branch == "" || pull.CrossRepository {
+		return false
+	}
+	if w.UpstreamBranch != "" {
+		return pull.HeadBranch == w.UpstreamBranch
+	}
+	return pull.HeadBranch == w.Branch
 }
 
 // Workspace resolves the checkout root, current branch, and forge remote.
@@ -198,20 +229,18 @@ func (c *Client) Workspace(ctx context.Context) (Workspace, error) {
 		}
 		return Workspace{}, commandError(ctx, op, c.directory, "find repository root", err)
 	}
-	workspace := Workspace{Directory: strings.TrimSpace(string(output)), Remote: "origin"}
+	workspace := Workspace{Directory: strings.TrimSpace(string(output))}
 
-	output, err = c.run(ctx, workspace.Directory, "git", "--no-optional-locks", "status", "--porcelain=v2", "--branch")
+	status, err := c.status(ctx, workspace.Directory)
 	if err != nil {
 		return Workspace{}, commandError(ctx, op, workspace.Directory, "inspect repository state", err)
 	}
-	workspace.Branch, workspace.Dirty = parseStatus(output)
-
-	if workspace.Branch != "" {
-		if output, err := c.run(ctx, workspace.Directory, "git", "config", "--get", "branch."+workspace.Branch+".remote"); err == nil {
-			if remote := strings.TrimSpace(string(output)); remote != "" && remote != "." {
-				workspace.Remote = remote
-			}
-		}
+	workspace.Branch, workspace.Dirty = status.branch, status.dirty
+	if workspace.Remote, err = c.forgeRemote(ctx, workspace.Directory, workspace.Branch); err != nil {
+		return Workspace{}, err
+	}
+	if branch, found := strings.CutPrefix(status.upstream, workspace.Remote+"/"); found {
+		workspace.UpstreamBranch = branch
 	}
 	output, err = c.run(ctx, workspace.Directory, "git", "remote", "get-url", workspace.Remote)
 	if err != nil {
@@ -224,7 +253,66 @@ func (c *Client) Workspace(ctx context.Context) (Workspace, error) {
 	}
 	workspace.Host, workspace.Repo = host, repo
 	workspace.Forge = DetectForge(host)
+	if workspace.Forge == ForgeGitea && c.ghAuthenticated(ctx, workspace.Directory, host) {
+		// GitHub Enterprise on its own domain.
+		workspace.Forge = ForgeGitHub
+	}
 	return workspace, nil
+}
+
+func (c *Client) ghAuthenticated(ctx context.Context, directory, host string) bool {
+	if _, err := c.lookPath("gh"); err != nil {
+		return false
+	}
+	_, err := c.run(ctx, directory, "gh", "auth", "status", "--hostname", host)
+	return err == nil
+}
+
+// forgeRemote picks the remote whose pull requests are shown. A branch remote
+// may be a URL (gh pr checkout of a fork), which is not a remote name.
+func (c *Client) forgeRemote(ctx context.Context, directory, branch string) (string, error) {
+	output, err := c.run(ctx, directory, "git", "remote")
+	if err != nil {
+		return "", commandError(ctx, "pullrequest.workspace", directory, "list remotes", err)
+	}
+	remotes := strings.Fields(string(output))
+	if len(remotes) == 0 {
+		return "", domain.ResourceError(domain.ErrorCodeNotFound, "pullrequest.workspace", directory, "repository has no remotes", nil)
+	}
+	if output, err := c.run(ctx, directory, "git", "config", "--get-regexp", `^remote\..*\.gh-resolved$`); err == nil {
+		for _, line := range strings.Split(string(output), "\n") {
+			key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+			name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".gh-resolved")
+			if value == "base" && slices.Contains(remotes, name) {
+				return name, nil
+			}
+		}
+	}
+	if branch != "" {
+		if output, err := c.run(ctx, directory, "git", "config", "--get", "branch."+branch+".remote"); err == nil {
+			if name := strings.TrimSpace(string(output)); slices.Contains(remotes, name) {
+				return name, nil
+			}
+		}
+	}
+	if slices.Contains(remotes, "origin") {
+		return "origin", nil
+	}
+	return remotes[0], nil
+}
+
+type checkoutStatus struct {
+	branch   string
+	upstream string
+	dirty    bool
+}
+
+func (c *Client) status(ctx context.Context, directory string) (checkoutStatus, error) {
+	output, err := c.run(ctx, directory, "git", "--no-optional-locks", "status", "--porcelain=v2", "--branch")
+	if err != nil {
+		return checkoutStatus{}, err
+	}
+	return parseStatus(output), nil
 }
 
 // List returns up to 100 open pull requests, most recently created first.
@@ -265,40 +353,62 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	if err := c.requireCLI(workspace.Forge); err != nil {
 		return MergeResult{}, err
 	}
-	dir := workspace.Directory
+	dir, remote := workspace.Directory, workspace.Remote
 	head, base := request.HeadBranch, request.BaseBranch
+	keepBranches := request.DeleteBranch && request.CrossRepository
+	deleteBranches := request.DeleteBranch && !request.CrossRepository
 
+	// The viewer may have been open for a while, so read the checkout again.
 	// Decide before merging whether the local branch is safe to delete: once
 	// the remote branch is gone there is nothing left to compare it with.
-	_, localErr := c.run(ctx, dir, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+head)
-	localExists := localErr == nil
-	localPushed := false
-	if request.DeleteBranch && localExists {
-		output, err := c.run(ctx, dir, "git", "rev-list", "--count", "refs/remotes/"+workspace.Remote+"/"+head+"..refs/heads/"+head)
-		localPushed = err == nil && strings.TrimSpace(string(output)) == "0"
+	before, err := c.status(ctx, dir)
+	if err != nil {
+		return MergeResult{}, commandError(ctx, op, dir, "inspect repository state", err)
 	}
+	localBranch := head
+	if before.upstream == remote+"/"+head {
+		localBranch = before.branch
+	}
+	_, localErr := c.run(ctx, dir, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+localBranch)
+	localExists := localErr == nil
+	localPushed := deleteBranches && localExists && c.pushed(ctx, dir, remote, localBranch, head, request.HeadCommit)
 
 	number := strconv.Itoa(request.Number)
-	var err error
 	switch workspace.Forge {
 	case ForgeGitHub:
-		_, err = c.run(ctx, dir, "gh", "pr", "merge", number, "--repo", ghRepo(workspace), "--"+string(request.Method))
+		args := []string{"pr", "merge", number, "--repo", ghRepo(workspace), "--" + string(request.Method)}
+		if request.HeadCommit != "" {
+			args = append(args, "--match-head-commit", request.HeadCommit)
+		}
+		_, err = c.run(ctx, dir, "gh", args...)
 	default:
-		_, err = c.run(ctx, dir, "tea", "pulls", "merge", "--remote", workspace.Remote, "--style", string(request.Method), number)
+		_, err = c.run(ctx, dir, "tea", "pulls", "merge", "--remote", remote, "--style", string(request.Method), number)
 	}
 	if err != nil {
 		return MergeResult{}, commandError(ctx, op, "#"+number, "merge pull request", err)
 	}
 
 	var result MergeResult
+	if workspace.Forge == ForgeGitHub {
+		// A merge queue or required checks accept the request without merging.
+		output, err := c.run(ctx, dir, "gh", "pr", "view", number, "--repo", ghRepo(workspace), "--json", "state", "--jq", ".state")
+		if state := strings.TrimSpace(string(output)); err != nil || state != "MERGED" {
+			result.Steps = append(result.Steps, fmt.Sprintf("GitHub accepted #%d but has not merged it yet; it may be queued or waiting for checks.", request.Number))
+			result.Warnings = append(result.Warnings, "Left the branches and checkout unchanged until the merge completes.")
+			return result, nil
+		}
+	}
 	verb := "Merged"
 	if request.Method == MergeMethodSquash {
 		verb = "Squash-merged"
 	}
 	result.Steps = append(result.Steps, fmt.Sprintf("%s #%d into %s.", verb, request.Number, base))
 
-	if request.DeleteBranch {
-		if _, err := c.run(ctx, dir, "git", "push", workspace.Remote, "--delete", head); err == nil {
+	if keepBranches {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("Kept branch %s because it is in a fork.", head))
+	}
+	if deleteBranches {
+		if _, err := c.run(ctx, dir, "git", "push", remote, "--delete", "refs/heads/"+head); err == nil {
 			result.Steps = append(result.Steps, fmt.Sprintf("Deleted remote branch %s.", head))
 		} else if strings.Contains(err.Error(), "remote ref does not exist") {
 			result.Steps = append(result.Steps, fmt.Sprintf("Remote branch %s was already deleted.", head))
@@ -307,15 +417,20 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 		}
 	}
 
-	onHead := workspace.Branch == head
-	onBase := workspace.Branch == base
+	after, err := c.status(ctx, dir)
+	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("Could not inspect the checkout: %s", firstLine(err)))
+		return result, nil
+	}
+	onHead := !request.CrossRepository && after.branch != "" && (after.branch == head || after.upstream == remote+"/"+head)
+	onBase := after.branch == base
 	switched := false
 	if onHead || onBase {
-		if workspace.Dirty {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Stayed on %s because the worktree has uncommitted changes.", workspace.Branch))
+		if after.dirty {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Stayed on %s because the worktree has uncommitted changes.", after.branch))
 		} else {
 			if onHead {
-				if _, err := c.run(ctx, dir, "git", "switch", base); err != nil {
+				if err := c.switchTo(ctx, dir, remote, base); err != nil {
 					result.Warnings = append(result.Warnings, fmt.Sprintf("Could not switch to %s: %s", base, firstLine(err)))
 				} else {
 					switched = true
@@ -332,23 +447,51 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 		}
 	}
 
-	if request.DeleteBranch && localExists {
+	if deleteBranches && localExists {
 		switch {
-		case onHead && !switched:
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Kept local branch %s because it is still checked out.", head))
+		case after.branch == localBranch && !switched:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Kept local branch %s because it is still checked out.", localBranch))
 		case !localPushed:
-			result.Warnings = append(result.Warnings, fmt.Sprintf("Kept local branch %s because it has commits that were not pushed.", head))
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Kept local branch %s because it has commits that are not in the pull request.", localBranch))
 		default:
 			// -D is required after a squash merge, which never makes the
 			// branch an ancestor of base. The pushed check above keeps it safe.
-			if _, err := c.run(ctx, dir, "git", "branch", "-D", head); err != nil {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("Could not delete local branch %s: %s", head, firstLine(err)))
+			if _, err := c.run(ctx, dir, "git", "branch", "-D", localBranch); err != nil {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Could not delete local branch %s: %s", localBranch, firstLine(err)))
 			} else {
-				result.Steps = append(result.Steps, fmt.Sprintf("Deleted local branch %s.", head))
+				result.Steps = append(result.Steps, fmt.Sprintf("Deleted local branch %s.", localBranch))
 			}
 		}
 	}
 	return result, nil
+}
+
+// pushed reports whether every commit on the local branch is in the pull
+// request: an ancestor of the reviewed head commit when the forge reports it,
+// otherwise of the remote-tracking branch. A missing object counts as unsafe.
+func (c *Client) pushed(ctx context.Context, dir, remote, localBranch, head, headCommit string) bool {
+	target := "refs/remotes/" + remote + "/" + head
+	if headCommit != "" {
+		target = headCommit
+	}
+	_, err := c.run(ctx, dir, "git", "merge-base", "--is-ancestor", "refs/heads/"+localBranch, target)
+	return err == nil
+}
+
+// switchTo checks out base, creating it from remote when it only exists there.
+// git's automatic tracking refuses when several remotes have the branch.
+func (c *Client) switchTo(ctx context.Context, dir, remote, base string) error {
+	_, err := c.run(ctx, dir, "git", "switch", base)
+	if err == nil {
+		return nil
+	}
+	if _, refErr := c.run(ctx, dir, "git", "show-ref", "--verify", "--quiet", "refs/heads/"+base); refErr == nil {
+		return err
+	}
+	if _, trackErr := c.run(ctx, dir, "git", "switch", "-c", base, "--track", remote+"/"+base); trackErr != nil {
+		return err
+	}
+	return nil
 }
 
 func (c *Client) requireCLI(forge Forge) error {
@@ -405,24 +548,26 @@ func ghRepo(workspace Workspace) string {
 	return workspace.Host + "/" + workspace.Repo
 }
 
-func parseStatus(output []byte) (branch string, dirty bool) {
+func parseStatus(output []byte) checkoutStatus {
+	var status checkoutStatus
 	for _, line := range strings.Split(string(output), "\n") {
 		switch {
 		case line == "":
 		case strings.HasPrefix(line, "# branch.head "):
-			head := strings.TrimPrefix(line, "# branch.head ")
-			if head != "(detached)" {
-				branch = head
+			if head := strings.TrimPrefix(line, "# branch.head "); head != "(detached)" {
+				status.branch = head
 			}
+		case strings.HasPrefix(line, "# branch.upstream "):
+			status.upstream = strings.TrimPrefix(line, "# branch.upstream ")
 		case strings.HasPrefix(line, "# "):
 		default:
-			dirty = true
+			status.dirty = true
 		}
 	}
-	return branch, dirty
+	return status
 }
 
-const githubFields = "number,title,state,author,url,body,headRefName,baseRefName,isDraft,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,updatedAt"
+const githubFields = "number,title,state,author,url,body,headRefName,headRefOid,isCrossRepository,baseRefName,isDraft,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,updatedAt"
 
 type githubPull struct {
 	Number int    `json:"number"`
@@ -434,6 +579,8 @@ type githubPull struct {
 	URL               string        `json:"url"`
 	Body              string        `json:"body"`
 	HeadRefName       string        `json:"headRefName"`
+	HeadRefOid        string        `json:"headRefOid"`
+	IsCrossRepository bool          `json:"isCrossRepository"`
 	BaseRefName       string        `json:"baseRefName"`
 	IsDraft           bool          `json:"isDraft"`
 	Mergeable         string        `json:"mergeable"`
@@ -461,22 +608,24 @@ func parseGitHub(output []byte) ([]PullRequest, error) {
 	pulls := make([]PullRequest, 0, len(raw))
 	for _, item := range raw {
 		pulls = append(pulls, PullRequest{
-			Number:         item.Number,
-			Title:          item.Title,
-			State:          strings.ToLower(item.State),
-			Author:         item.Author.Login,
-			URL:            item.URL,
-			Body:           item.Body,
-			HeadBranch:     item.HeadRefName,
-			BaseBranch:     item.BaseRefName,
-			Draft:          item.IsDraft,
-			Mergeable:      githubMergeable(item.Mergeable),
-			ReviewDecision: strings.ToLower(strings.ReplaceAll(item.ReviewDecision, "_", " ")),
-			Checks:         summarizeChecks(item.StatusCheckRollup),
-			Additions:      item.Additions,
-			Deletions:      item.Deletions,
-			ChangedFiles:   item.ChangedFiles,
-			UpdatedAt:      item.UpdatedAt,
+			Number:          item.Number,
+			Title:           clean(item.Title),
+			State:           strings.ToLower(item.State),
+			Author:          clean(item.Author.Login),
+			URL:             clean(item.URL),
+			Body:            clean(item.Body),
+			HeadBranch:      clean(item.HeadRefName),
+			BaseBranch:      clean(item.BaseRefName),
+			HeadCommit:      item.HeadRefOid,
+			CrossRepository: item.IsCrossRepository,
+			Draft:           item.IsDraft,
+			Mergeable:       githubMergeable(item.Mergeable),
+			ReviewDecision:  strings.ToLower(strings.ReplaceAll(item.ReviewDecision, "_", " ")),
+			Checks:          summarizeChecks(item.StatusCheckRollup),
+			Additions:       item.Additions,
+			Deletions:       item.Deletions,
+			ChangedFiles:    item.ChangedFiles,
+			UpdatedAt:       item.UpdatedAt,
 		})
 	}
 	return pulls, nil
@@ -554,18 +703,30 @@ func parseGitea(output []byte) ([]PullRequest, error) {
 		updated, _ := time.Parse(time.RFC3339, item.Updated)
 		pulls = append(pulls, PullRequest{
 			Number:     number,
-			Title:      item.Title,
+			Title:      clean(item.Title),
 			State:      strings.ToLower(item.State),
-			Author:     item.Author,
-			URL:        item.URL,
-			Body:       item.Body,
-			HeadBranch: item.Head,
-			BaseBranch: item.Base,
+			Author:     clean(item.Author),
+			URL:        clean(item.URL),
+			Body:       clean(item.Body),
+			HeadBranch: clean(item.Head),
+			BaseBranch: clean(item.Base),
 			Mergeable:  mergeable,
 			UpdatedAt:  updated,
 		})
 	}
 	return pulls, nil
+}
+
+// clean removes control characters from forge text so a pull request cannot
+// send escape sequences to the terminal.
+func clean(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+			return r
+		}
+		return -1
+	}, value)
 }
 
 func commandError(ctx context.Context, op, resource, action string, err error) error {

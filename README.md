@@ -225,39 +225,59 @@ clone, and worktree forms open their result using the configured default profile
 
 ## Pull Request Viewer
 
-`op pr` links a workspace to its pull requests. Inside the managed session, press `prefix` + `P`
-(`ctrl+b P` with tmux's default prefix) to open it in a popup over the focused pane. The popup starts
-in that pane's directory, so the window of a project or agent session shows that checkout's pull
-requests. `op` installs the binding when it reconciles the managed session, next to the `prefix` +
-`T` process tree. tmux binds neither key by default; lowercase `p` stays `previous-window`.
+`op pr` links a workspace to its pull requests. Press `prefix` + `P` (`ctrl+b P` with tmux's default
+prefix) to open it in a popup over the focused pane. The popup starts in that pane's directory, so the
+window of a project or agent session shows that checkout's pull requests. `op` installs the binding
+on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree,
+and replaces any other `prefix` + `P` binding (for example tmux-logging's). Default tmux binds
+neither key; lowercase `p` stays `previous-window`. If `op pr` fails before it starts, the popup
+stays open to show the error.
 
-The viewer lists the repository's open pull requests. When one is open for the checked-out branch,
-it is marked `*` and opens straight away. Its details show the state, author, branches, size, checks,
-review decision, mergeability, link, and description. GitHub remotes use `gh`; every other host is
-treated as Gitea and uses `tea`. Gitea pull requests do not report checks or reviews.
+The viewer lists the repository's open pull requests. When one is open for the checked-out branch
+(matched by the branch it tracks, if any, and never a fork's same-named branch), it is marked `*` and
+opens straight away. Its details show the state, author, branches, size, checks, review decision,
+mergeability, link, and description.
 
-| Key                  | Action                                                                      |
-| -------------------- | --------------------------------------------------------------------------- |
-| `up`/`down`, `j`/`k` | Move through the list, or scroll the pull request.                          |
-| `enter`              | View the selected pull request.                                             |
-| `m`                  | Merge with a merge commit.                                                  |
-| `s`                  | Squash-merge.                                                               |
-| `M`, `S`             | Merge or squash-merge, then delete the branch.                              |
-| `r`                  | Refresh.                                                                    |
-| `esc`                | Return to the list, cancel a confirmation, or close the list.               |
-| `q`, `ctrl+c`        | Close the viewer.                                                           |
+The pull requests come from gh's resolved base remote (set by `gh repo set-default`), else the
+current branch's remote, else `origin`, else the first remote. GitHub, GHE.com, and any host that
+`gh auth status --hostname` accepts use `gh`. Every other host is treated as Gitea and uses `tea`.
+Gitea pull requests do not report checks, reviews, head commits, or forks.
 
-Every merge asks for confirmation first. After the forge merges the pull request:
+| Key                                   | Action                                                        |
+| ------------------------------------- | ------------------------------------------------------------- |
+| `up`/`down`, `j`/`k`                  | Move through the list, or scroll the pull request.            |
+| `enter`, `l`, `right`                 | View the selected pull request.                               |
+| `pgup`/`pgdown`, `ctrl+u`/`ctrl+d`, space | Scroll half a page.                                       |
+| `g`/`G`, `home`/`end`                 | Jump to the top or bottom.                                    |
+| `m`                                   | Merge with a merge commit.                                    |
+| `s`                                   | Squash-merge.                                                 |
+| `M`, `S`                              | Merge or squash-merge, then delete the branch.                |
+| `y`                                   | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.        |
+| `r`                                   | Refresh.                                                      |
+| `esc`, `h`, `left`, `backspace`       | Return to the list. `esc` on the list closes the viewer.      |
+| `q`, `ctrl+c`                         | Close the viewer.                                             |
 
-- Deleting the branch removes it from the remote with `git push --delete`. A branch the forge has
-  already deleted is not an error.
-- If the checkout was on the merged branch, it switches to the base branch (normally `main`) and runs
-  `git pull --ff-only`. If it was already on the base branch, it only pulls.
-- The local branch is deleted only after the switch and only when every commit on it was pushed, so
-  `-D` (needed after a squash merge) cannot discard work.
+Every merge asks for confirmation first, and drafts must be marked ready first. GitHub merges are
+pinned to the head commit that was shown. The checkout is read again when the merge runs, so changes
+made in another pane since the viewer opened are respected. After the forge merges the pull request:
+
+- If GitHub accepted the merge without completing it (a merge queue or pending required checks),
+  nothing else happens.
+- Deleting the branch removes `refs/heads/<branch>` from the remote with `git push --delete`. A
+  branch the forge has already deleted is not an error. Branches of pull requests from forks are
+  never deleted.
+- If the checkout was on the merged branch, it switches to the base branch (normally `main`, created
+  from the remote when it is not local yet) and runs `git pull --ff-only`. If it was already on the
+  base branch, it only pulls.
+- The local branch is deleted only after the switch, and only when its tip is part of the pull
+  request: an ancestor of the merged head commit on GitHub, or of the remote-tracking branch on
+  Gitea. That is why `-D`, which a squash merge needs, does not drop unpushed commits.
 - A worktree with uncommitted changes is left on its branch. Local steps that fail, for example
   because the base branch is checked out in another worktree, are shown as warnings; the merge itself
   has already succeeded.
+
+Git, `gh`, and `tea` run with terminal prompts disabled and SSH in batch mode (unless
+`GIT_SSH_COMMAND` is set), so a missing credential fails instead of hanging the popup.
 
 ## Configuration
 

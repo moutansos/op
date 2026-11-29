@@ -1618,7 +1618,7 @@ func TestEnsurePopupBindingsInstallsPullRequestViewerOnPrefixP(t *testing.T) {
 	if err := manager.ensurePopupBindings(context.Background()); err != nil {
 		t.Fatalf("ensure popup bindings: %v", err)
 	}
-	if got := client.bindings["prefix:P"]; !strings.Contains(got, "display-popup -E -d #{pane_current_path} -w 80% -h 80% /opt/op pr") {
+	if got := client.bindings["prefix:P"]; !strings.Contains(got, "display-popup -EE -d #{pane_current_path} -w 80% -h 80% /opt/op pr") {
 		t.Fatalf("P binding = %q", got)
 	}
 	if got := client.bindings["prefix:p"]; got != "" {

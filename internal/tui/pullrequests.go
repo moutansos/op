@@ -79,11 +79,13 @@ func (m pullRequestModel) loadCmd() tea.Cmd {
 func (m pullRequestModel) mergeCmd(pull pullrequest.PullRequest, action pullRequestAction) tea.Cmd {
 	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
 	request := pullrequest.MergeRequest{
-		Number:       pull.Number,
-		HeadBranch:   pull.HeadBranch,
-		BaseBranch:   pull.BaseBranch,
-		Method:       action.method,
-		DeleteBranch: action.deleteBranch,
+		Number:          pull.Number,
+		HeadBranch:      pull.HeadBranch,
+		BaseBranch:      pull.BaseBranch,
+		Method:          action.method,
+		DeleteBranch:    action.deleteBranch,
+		HeadCommit:      pull.HeadCommit,
+		CrossRepository: pull.CrossRepository,
 	}
 	return func() tea.Msg {
 		result, err := service.Merge(ctx, workspace, request)
@@ -134,7 +136,7 @@ func (m *pullRequestModel) applySnapshot(first bool) {
 		if index := m.indexOf(m.detail); index >= 0 {
 			m.cursor = index
 		} else {
-			m.detail, m.scroll = 0, 0
+			m.detail, m.scroll, m.pending = 0, 0, nil
 		}
 	}
 	m.cursor = max(0, min(m.cursor, len(pulls)-1))
@@ -168,7 +170,7 @@ func (m pullRequestModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.pending != nil {
 		switch key {
-		case "y", "Y", "enter":
+		case "y", "Y":
 			pull, ok := m.viewed()
 			action := *m.pending
 			m.pending = nil
@@ -236,6 +238,10 @@ func (m pullRequestModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	default:
 		for index := range pullRequestActions {
 			if pullRequestActions[index].key == key {
+				if pull, ok := m.viewed(); ok && pull.Draft {
+					m.result, m.err = nil, fmt.Errorf("#%d is a draft; mark it ready for review first", pull.Number)
+					return m, nil
+				}
 				action := pullRequestActions[index]
 				m.pending, m.result, m.err = &action, nil, nil
 				return m, nil
@@ -423,16 +429,19 @@ func (m pullRequestModel) noticeLines(width int) []string {
 		return wrap(m.confirmPrompt(), waitingStyle)
 	case m.merging:
 		return wrap("Merging...", waitingStyle)
-	case m.err != nil:
-		return wrap(m.err.Error(), errorStyle)
-	case m.result != nil:
-		lines := wrap(strings.Join(m.result.Steps, " "), workingStyle)
+	}
+	// A refresh that fails after a merge must not hide what the merge did.
+	var lines []string
+	if m.result != nil {
+		lines = wrap(strings.Join(m.result.Steps, " "), workingStyle)
 		for _, warning := range m.result.Warnings {
 			lines = append(lines, wrap(warning, waitingStyle)...)
 		}
-		return lines
 	}
-	return nil
+	if m.err != nil {
+		lines = append(lines, wrap(m.err.Error(), errorStyle)...)
+	}
+	return lines
 }
 
 func (m pullRequestModel) confirmPrompt() string {
@@ -442,10 +451,16 @@ func (m pullRequestModel) confirmPrompt() string {
 		prompt += " and delete " + pull.HeadBranch
 	}
 	prompt += "?"
-	switch m.snapshot.Workspace.Branch {
-	case pull.HeadBranch:
+	workspace := m.snapshot.Workspace
+	onHead, onBase := workspace.IsHead(pull), workspace.Branch == pull.BaseBranch
+	switch {
+	case m.pending.deleteBranch && pull.CrossRepository:
+		prompt += " The branch is in a fork and will be kept."
+	case (onHead || onBase) && workspace.Dirty:
+		prompt += fmt.Sprintf(" %s has uncommitted changes and stays checked out.", workspace.Branch)
+	case onHead:
 		prompt += fmt.Sprintf(" Then switch to %s and pull.", pull.BaseBranch)
-	case pull.BaseBranch:
+	case onBase:
 		prompt += fmt.Sprintf(" Then pull %s.", pull.BaseBranch)
 	}
 	return prompt + " [y/N]"
@@ -456,7 +471,7 @@ func (m pullRequestModel) help() string {
 	case m.pending != nil:
 		return "y confirm  n cancel"
 	case m.merging:
-		return "ctrl+c abort"
+		return "ctrl+c quit (the merge may still complete)"
 	case m.detail != 0:
 		return "j/k scroll  m merge  s squash  M/S and delete branch  esc back  r refresh  q close"
 	default:
