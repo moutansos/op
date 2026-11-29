@@ -30,6 +30,7 @@ import (
 const (
 	defaultDashboardCommand = "op dashboard"
 	defaultTreeCommand      = "op tree"
+	defaultPullRequestCmd   = "op pr"
 	// oneShotGitStatusBudget bounds how long a command without a background
 	// refresher waits on git before showing the last cached state.
 	oneShotGitStatusBudget = time.Second
@@ -98,6 +99,7 @@ type Options struct {
 	EnableRepositoryUpdates bool
 	DashboardCommand        string
 	TreeCommand             string
+	PullRequestCommand      string
 	OperationLockDirectory  string
 	// GitStatusCachePath shares repository state between op processes. New
 	// uses the per-user default when empty; NewWithDependencies keeps the
@@ -159,20 +161,25 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 	if treeCommand == "" {
 		treeCommand = defaultTreeCommand
 	}
+	pullRequestCommand := options.PullRequestCommand
+	if pullRequestCommand == "" {
+		pullRequestCommand = defaultPullRequestCmd
+	}
 	defaultOpener, _ := projectOpener(cfg, cfg.Tmux.DefaultProfile)
 	tmuxConfig := tmuxmanager.ManagerConfig{
-		Session:          cfg.Tmux.Session,
-		DashboardWindow:  cfg.Tmux.DashboardWindow,
-		Socket:           cfg.Tmux.Socket,
-		StartDirectory:   startDirectory,
-		DashboardCommand: dashboardCommand,
-		TreeCommand:      treeCommand,
-		EditorCommand:    defaultOpener.Command,
-		PreferredShell:   cfg.PreferredShell,
-		ShellPaneRows:    cfg.Tmux.ShellPaneRows,
-		DefaultProfile:   cfg.Tmux.DefaultProfile,
-		Output:           options.Output,
-		Error:            options.Error,
+		Session:            cfg.Tmux.Session,
+		DashboardWindow:    cfg.Tmux.DashboardWindow,
+		Socket:             cfg.Tmux.Socket,
+		StartDirectory:     startDirectory,
+		DashboardCommand:   dashboardCommand,
+		TreeCommand:        treeCommand,
+		PullRequestCommand: pullRequestCommand,
+		EditorCommand:      defaultOpener.Command,
+		PreferredShell:     cfg.PreferredShell,
+		ShellPaneRows:      cfg.Tmux.ShellPaneRows,
+		DefaultProfile:     cfg.Tmux.DefaultProfile,
+		Output:             options.Output,
+		Error:              options.Error,
 	}
 	tmux := newLazyTmux(func(callCtx context.Context) (TmuxManager, error) {
 		manager, err := tmuxmanager.New(callCtx, tmuxConfig)

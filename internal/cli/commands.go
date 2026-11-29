@@ -43,6 +43,8 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 		return r.runDashboard(ctx, args[1:])
 	case "tree":
 		return r.runTree(ctx, args[1:])
+	case "pr":
+		return r.runPullRequests(ctx, args[1:])
 	case "serve":
 		return r.runServe(ctx, args[1:])
 	case "service":
@@ -257,6 +259,32 @@ func (r *runner) runTree(ctx context.Context, args []string) error {
 		StatsRefreshInterval: r.config.Stats.RefreshInterval.Duration,
 		SnapshotCachePath:    r.snapshotCachePath(),
 	})
+}
+
+// runPullRequests opens the pull request viewer for the checkout containing
+// --directory, or the working directory. The tmux prefix+P popup starts it in
+// the focused pane's directory.
+func (r *runner) runPullRequests(ctx context.Context, args []string) error {
+	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op pr [--directory DIR]") }
+	var directory string
+	positionals, err := parseFlags("pr", args, map[string]optionKind{"--directory": valueOption}, usage, func(set *flag.FlagSet) {
+		set.StringVar(&directory, "directory", "", "checkout directory")
+	})
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 0 {
+		return usageError("pr accepts no arguments")
+	}
+	if _, err := r.options.LookPath("git"); err != nil {
+		return domain.ResourceError(domain.ErrorCodeDependency, "cli.dependencies", "git", "git executable was not found in PATH", err)
+	}
+	if directory == "" {
+		if directory, err = r.options.Getwd(); err != nil {
+			return domain.NewError(domain.ErrorCodeInternal, "cli.pr", "read working directory", err)
+		}
+	}
+	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory))
 }
 
 func (r *runner) runDashboardTUI(ctx context.Context, service Service) error {

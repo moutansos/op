@@ -17,6 +17,7 @@ import (
 	"github.com/moutansos/op/internal/app"
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/pullrequest"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/tui"
 )
@@ -111,6 +112,16 @@ func (f *fakeService) AttachOrSwitchTo(_ context.Context, windowID string) error
 	return f.err
 }
 
+type fakePullRequestService string
+
+func (fakePullRequestService) Load(context.Context) (pullrequest.Snapshot, error) {
+	return pullrequest.Snapshot{Current: -1}, nil
+}
+
+func (fakePullRequestService) Merge(context.Context, pullrequest.Workspace, pullrequest.MergeRequest) (pullrequest.MergeResult, error) {
+	return pullrequest.MergeResult{}, nil
+}
+
 type testRuntime struct {
 	service                 *fakeService
 	stdin                   *strings.Reader
@@ -121,6 +132,8 @@ type testRuntime struct {
 	lookup                  map[string]string
 	tuiCalls                int
 	treeTUICalls            int
+	prTUICalls              int
+	prDirectory             string
 	tuiOptions              tui.Options
 	serverCalls             int
 	serverOptions           server.Options
@@ -208,6 +221,15 @@ func (r *testRuntime) options() Options {
 			r.tuiOptions = options
 			return nil
 		},
+		RunPullRequestTUI: func(_ context.Context, service tui.PullRequestService) error {
+			r.prTUICalls++
+			r.prDirectory = string(service.(fakePullRequestService))
+			return nil
+		},
+		NewPullRequestService: func(directory string) tui.PullRequestService {
+			return fakePullRequestService(directory)
+		},
+		Getwd: func() (string, error) { return "/repos/alpha/src", nil },
 		SelectAction: func(_ context.Context, title string, actions []tui.Action, input io.Reader, output io.Writer) (*tui.Action, error) {
 			r.selectorCalls++
 			r.selectorTitle = title
@@ -621,6 +643,45 @@ func TestTreeRunsFocusedTUI(t *testing.T) {
 	}
 	if runtime.appOptions.TreeCommand != "/opt/op --config /config/config.json tree" {
 		t.Fatalf("tree command = %q", runtime.appOptions.TreeCommand)
+	}
+}
+
+func TestPullRequestsOpenViewerForWorkingDirectory(t *testing.T) {
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"pr"}, runtime.options()); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.prTUICalls != 1 || runtime.prDirectory != "/repos/alpha/src" {
+		t.Fatalf("pr TUI calls = %d, directory = %q", runtime.prTUICalls, runtime.prDirectory)
+	}
+	if runtime.serviceCalls != 0 {
+		t.Fatalf("op pr constructed the tmux service %d times", runtime.serviceCalls)
+	}
+}
+
+func TestPullRequestsAcceptDirectoryFlag(t *testing.T) {
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"pr", "--directory", "/repos/beta"}, runtime.options()); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.prDirectory != "/repos/beta" {
+		t.Fatalf("directory = %q", runtime.prDirectory)
+	}
+	if code := Run(context.Background(), []string{"pr", "extra"}, runtime.options()); code != 2 {
+		t.Fatalf("positional exit code = %d, want 2", code)
+	}
+}
+
+func TestPopupCommandsCarryConfigPath(t *testing.T) {
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"tree"}, runtime.options()); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.appOptions.PullRequestCommand != "/opt/op --config /config/config.json pr" {
+		t.Fatalf("pr command = %q", runtime.appOptions.PullRequestCommand)
+	}
+	if runtime.appOptions.DashboardCommand != "/opt/op --config /config/config.json dashboard" {
+		t.Fatalf("dashboard command = %q", runtime.appOptions.DashboardCommand)
 	}
 }
 

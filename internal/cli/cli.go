@@ -20,6 +20,7 @@ import (
 	"github.com/moutansos/op/internal/app"
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/pullrequest"
 	"github.com/moutansos/op/internal/serveproc"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/systemd"
@@ -46,22 +47,26 @@ type HTTPClient interface {
 }
 
 type Options struct {
-	Stdin         io.Reader
-	Stdout        io.Writer
-	Stderr        io.Writer
-	LookupEnv     func(string) string
-	Executable    func() (string, error)
-	LookPath      func(string) (string, error)
-	ReadFile      func(string) ([]byte, error)
-	LoadConfig    func(string) (config.LoadResult, error)
-	NewService    func(context.Context, config.Config, app.Options) (Service, error)
-	RunTUI        func(context.Context, domain.Service, tui.Options) error
-	RunTreeTUI    func(context.Context, domain.Service, tui.Options) error
-	SelectAction  tui.Selector
-	SelectProject tui.ProjectSelector
-	RunServer     func(context.Context, domain.Service, server.Options) error
-	HTTPClient    HTTPClient
-	Signals       func(context.Context) (context.Context, context.CancelFunc)
+	Stdin      io.Reader
+	Stdout     io.Writer
+	Stderr     io.Writer
+	LookupEnv  func(string) string
+	Executable func() (string, error)
+	LookPath   func(string) (string, error)
+	ReadFile   func(string) ([]byte, error)
+	LoadConfig func(string) (config.LoadResult, error)
+	NewService func(context.Context, config.Config, app.Options) (Service, error)
+	RunTUI     func(context.Context, domain.Service, tui.Options) error
+	RunTreeTUI func(context.Context, domain.Service, tui.Options) error
+	// RunPullRequestTUI and NewPullRequestService back op pr.
+	RunPullRequestTUI     func(context.Context, tui.PullRequestService) error
+	NewPullRequestService func(directory string) tui.PullRequestService
+	Getwd                 func() (string, error)
+	SelectAction          tui.Selector
+	SelectProject         tui.ProjectSelector
+	RunServer             func(context.Context, domain.Service, server.Options) error
+	HTTPClient            HTTPClient
+	Signals               func(context.Context) (context.Context, context.CancelFunc)
 	// RestartRequests delivers in-place restart requests to a running op serve.
 	RestartRequests func() (<-chan os.Signal, func())
 	// CheckReplacement verifies the binary and config a restart would start.
@@ -193,6 +198,17 @@ func withDefaults(options Options) Options {
 	if options.RunTreeTUI == nil {
 		options.RunTreeTUI = tui.RunTree
 	}
+	if options.RunPullRequestTUI == nil {
+		options.RunPullRequestTUI = tui.RunPullRequests
+	}
+	if options.NewPullRequestService == nil {
+		options.NewPullRequestService = func(directory string) tui.PullRequestService {
+			return pullrequest.New(directory)
+		}
+	}
+	if options.Getwd == nil {
+		options.Getwd = os.Getwd
+	}
 	if options.SelectAction == nil {
 		options.SelectAction = tui.SelectAction
 	}
@@ -267,7 +283,8 @@ func (r *runner) getService(ctx context.Context, dependencies ...string) (Servic
 	service, err := r.options.NewService(ctx, r.config, app.Options{
 		EnableRepositoryUpdates: !r.globals.noRepoUpdate,
 		DashboardCommand:        strings.Join(append(slices.Clone(baseArgs), "dashboard"), " "),
-		TreeCommand:             strings.Join(append(baseArgs, "tree"), " "),
+		TreeCommand:             strings.Join(append(slices.Clone(baseArgs), "tree"), " "),
+		PullRequestCommand:      strings.Join(append(slices.Clone(baseArgs), "pr"), " "),
 		Output:                  r.options.Stdout,
 		Error:                   r.options.Stderr,
 	})
@@ -383,6 +400,7 @@ func writeRootHelp(writer io.Writer) {
 Commands:
   dashboard                         Run the dashboard in the current pane
   tree                              Select a pane from the managed process tree
+  pr [--directory DIR]              View and merge the pull requests of a checkout
   serve                             Run the authenticated remote API
   restart [--timeout DURATION]      Restart running op serve processes in place
   service install|uninstall|start|stop|restart|status|logs
