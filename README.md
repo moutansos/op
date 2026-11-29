@@ -159,7 +159,7 @@ managed session. Search matches project names, path names, full paths, and tags.
 then opens one action menu with two groups:
 
 - Actions that run in the current terminal and leave the managed session alone: `nvim`, `cd-here`,
-  optional `vs-code`, and configured custom commands. These come first.
+  optional `vs-code`, `pull-requests`, and configured custom commands. These come first.
 - Every configured project opener, default profile first, which opens the project in the managed
   session. A tmux opener attaches an outside shell, or switches an existing tmux client, directly to
   the project window; a GUI opener launches without changing tmux.
@@ -168,14 +168,19 @@ Each item is labeled with where it runs.
 
 When plain `op` is run inside a project window, it first resolves the `@op-project-id` window tag,
 then falls back to an exact project/window-name match. It opens an in-process fuzzy selector for
-`nvim`, `cd-here`, optional `vs-code`, `choose-another-project`, and configured custom actions.
-Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
+`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and configured
+custom actions. Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
 `esc`/`ctrl+c` cancels. The selector uses Bubble Tea/Bubbles, invokes no external `fzf`, and restores
 the terminal before starting the selected action. `choose-another-project` opens the project catalog
-and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`, and
-custom commands run against that project instead of the current window. That second menu does not
+and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`,
+`pull-requests`, and custom commands run against that project instead of the current window. That second menu does not
 offer `choose-another-project` again. `--no-target` bypasses both targeted project actions and
 random-shell project selection, returning to the managed dashboard instead.
+
+`pull-requests` opens the [pull request viewer](#pull-request-viewer) for the project in the current
+terminal, the same viewer as `op pr` and the tmux `prefix` + `P` popup. It is left out for projects
+`op` already knows are not Git repositories. For a folder whose state is unknown, the viewer itself
+reports that it is not inside a repository.
 
 Opening an existing project selects its healthy tagged window. `--new-instance` creates a suffixed
 additional window. A normal local `open` fast-forward pulls a clean Git worktree before opening it
@@ -217,15 +222,16 @@ managed session.
 
 Dashboard search openers are separate from actions available when plain `op` targets an already-open
 project. Dashboard `enter` and `a` choose how the project should open; the targeted selector keeps
-`nvim`, `cd-here`, optional `vs-code`, `choose-another-project`, and custom commands. The first three
-and custom commands act on the current project. `choose-another-project` opens the project catalog
+`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and custom
+commands. All but `choose-another-project` act on the current project. `choose-another-project` opens the project catalog
 and then that project's action menu, without offering another project switch.
 Create,
 clone, and worktree forms open their result using the configured default profile.
 
 ## Pull Request Viewer
 
-`op pr` links a workspace to its pull requests. Press `prefix` + `P` (`ctrl+b P` with tmux's default
+`op pr` links a workspace to its pull requests. It also appears as `pull-requests` in the plain `op`
+action menu. Press `prefix` + `P` (`ctrl+b P` with tmux's default
 prefix) to open it in a popup over the focused pane. The popup starts in that pane's directory, so the
 window of a project or agent session shows that checkout's pull requests. `op` installs the binding
 on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree,

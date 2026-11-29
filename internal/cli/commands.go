@@ -29,6 +29,10 @@ import (
 // instead of calling RunProjectAction.
 const chooseAnotherProjectID = "choose-another-project"
 
+// pullRequestsID is a selector-only action that opens the pull request viewer
+// for the project in the current terminal, like the tmux prefix+P popup.
+const pullRequestsID = "pull-requests"
+
 // openInSessionIDPrefix marks selector-only items that open the project with
 // a configured project opener in the managed session instead of running an
 // action in the current terminal.
@@ -177,6 +181,9 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if r.config.Actions.GUIEditors {
 		actions = append(actions, tui.Action{Name: "vs-code", ID: actionpolicy.CodeID})
 	}
+	if project.GitState != domain.GitStateNotRepository {
+		actions = append(actions, tui.Action{Name: "pull-requests", ID: pullRequestsID})
+	}
 	if allowSwitch {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
 	}
@@ -201,6 +208,9 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	}
 	if chosen.ID == chooseAnotherProjectID {
 		return r.chooseAnotherProject(ctx, service)
+	}
+	if chosen.ID == pullRequestsID {
+		return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
 	}
 	if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && includeOpeners {
 		return r.openInSession(ctx, service, project, profile)
