@@ -40,6 +40,7 @@ func TestIntegrationReadsExistingDelimiterLikeNamesAndPaths(t *testing.T) {
 	if _, err := raw.run(context.Background(), "new-session", "-d", "-s", "code", "-n", " legacy-:-window ", "-c", path); err != nil {
 		t.Fatal(err)
 	}
+	waitForPaneExec(t, raw, "code")
 	manager, err := New(context.Background(), integrationConfig(root, raw.socket))
 	if err != nil {
 		t.Fatal(err)
