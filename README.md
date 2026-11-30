@@ -34,8 +34,8 @@ Linux/WSL runtime dependencies:
 - The command configured for the default project opener (`nvim .` by default), plus `nvim` for the
   in-project Neovim action.
 - `code` only when `actions.guiEditors` is enabled.
-- `gh` (GitHub) or `tea` (Gitea) only for the [pull request viewer](#pull-request-viewer), each
-  already logged in to its forge.
+- Only for the [pull request viewer](#pull-request-viewer): `gh` logged in to GitHub, or a `tea`
+  login for each Gitea host (op reads tea's config for the token; the `tea` binary is not run).
 
 Native Windows proxy dependency:
 
@@ -244,35 +244,54 @@ and replaces any other `prefix` + `P` binding (for example tmux-logging's). Defa
 neither key; lowercase `p` stays `previous-window`. If `op pr` fails before it starts, the popup
 stays open to show the error.
 
-The viewer lists the repository's open pull requests. When one is open for the checked-out branch
-(matched by the branch it tracks, if any, and never a fork's same-named branch), it is marked `*` and
-opens straight away. Its details show the state, author, branches, size, checks, review decision,
-mergeability, link, and description.
+The viewer lists the repository's open pull requests with their check results, branches, author,
+and age. When one is open for the checked-out branch (matched by the branch it tracks, if any, and
+never a fork's same-named branch), it is marked `●` and opens straight away. A pull request has
+three tabs:
+
+- **Overview**: state and draft/fork badges, author, branches, size, a check summary that names the
+  failing checks, review decision, mergeability, link, and the description with headings, lists,
+  task boxes, quotes, code, and bold text styled.
+- **Checks**: every check on the head commit, failures first, with workflow, duration, and
+  description. `enter` opens an Actions job: its steps, then its log with timestamps and Actions
+  markers removed, groups shown as `▸` headings, commands as `$`, and errors highlighted. A failed
+  job opens at its first error; any other job opens at the end. Checks from outside Actions show a
+  `↗` and their link instead. While any check is still running, checks (and an open running job)
+  refresh every 10 seconds.
+- **Diff**: the changes with old and new line numbers, added and removed lines tinted, and the
+  current file's header kept at the top. Terminals 100 or more columns wide show a file list beside
+  the diff.
 
 The pull requests come from gh's resolved base remote (set by `gh repo set-default`), else the
 current branch's remote, else `origin`, else the first remote. GitHub, GHE.com, and any host that
-`gh auth status --hostname` accepts use `gh`. Every other host is treated as Gitea and uses `tea`.
-Gitea pull requests do not report checks, reviews, head commits, or forks.
+`gh auth status --hostname` accepts go through `gh`. Every other host is treated as Gitea and called
+over its REST API (`/api/v1`) with the token of the tea login whose URL or SSH host matches, read
+from `$XDG_CONFIG_HOME/tea/config.yml`, `~/.config/tea/config.yml`, or `~/.tea/tea.yml`. Both
+forges support every tab and merge option. Gitea does not report review decisions or check
+durations, and its list shows check results only after a pull request is opened.
 
-| Key                                   | Action                                                        |
-| ------------------------------------- | ------------------------------------------------------------- |
-| `up`/`down`, `j`/`k`                  | Move through the list, or scroll the pull request.            |
-| `enter`, `l`, `right`                 | View the selected pull request.                               |
-| `pgup`/`pgdown`, `ctrl+u`/`ctrl+d`, space | Scroll half a page.                                       |
-| `g`/`G`, `home`/`end`                 | Jump to the top or bottom.                                    |
-| `m`                                   | Merge with a merge commit.                                    |
-| `s`                                   | Squash-merge.                                                 |
-| `M`, `S`                              | Merge or squash-merge, then delete the branch.                |
-| `y`                                   | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.        |
-| `r`                                   | Refresh.                                                      |
-| `esc`, `h`, `left`, `backspace`       | Return to the list. `esc` on the list closes the viewer.      |
-| `q`, `ctrl+c`                         | Close the viewer.                                             |
+| Key                                       | Action                                                          |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| `up`/`down`, `j`/`k`                      | Move through a list, or scroll.                                 |
+| `enter`, `l`, `right`                     | Open the selected pull request, or the selected check's job.    |
+| `1`/`2`/`3`, `o`/`c`/`d`, `tab`/`shift+tab` | Switch between Overview, Checks, and Diff.                    |
+| `pgup`/`pgdown`, `ctrl+u`/`ctrl+d`, space | Scroll half a page.                                             |
+| `g`/`G`, `home`/`end`                     | Jump to the top or bottom.                                      |
+| `n`/`p`, `]`/`[`                          | Next or previous file in the diff, or step in a job log.        |
+| `e`/`E`                                   | Next or previous error in a job log.                            |
+| `m`                                       | Merge with a merge commit.                                      |
+| `s`                                       | Squash-merge.                                                   |
+| `M`, `S`                                  | Merge or squash-merge, then delete the branch.                  |
+| `y`                                       | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.          |
+| `r`                                       | Refresh the list and the open pull request, or the open job.    |
+| `esc`, `h`, `left`, `backspace`           | Go back: job to Checks, pull request to the list. `esc` on the list closes the viewer. |
+| `q`, `ctrl+c`                             | Close the viewer.                                               |
 
-Every merge asks for confirmation first, and drafts must be marked ready first. GitHub merges are
-pinned to the head commit that was shown. The checkout is read again when the merge runs, so changes
+Every merge asks for confirmation first, and drafts must be marked ready first. Merges are pinned
+to the head commit that was shown. The checkout is read again when the merge runs, so changes
 made in another pane since the viewer opened are respected. After the forge merges the pull request:
 
-- If GitHub accepted the merge without completing it (a merge queue or pending required checks),
+- If the forge accepted the merge without completing it (a merge queue or pending required checks),
   nothing else happens.
 - Deleting the branch removes `refs/heads/<branch>` from the remote with `git push --delete`. A
   branch the forge has already deleted is not an error. Branches of pull requests from forks are
@@ -281,13 +300,12 @@ made in another pane since the viewer opened are respected. After the forge merg
   from the remote when it is not local yet) and runs `git pull --ff-only`. If it was already on the
   base branch, it only pulls.
 - The local branch is deleted only after the switch, and only when its tip is part of the pull
-  request: an ancestor of the merged head commit on GitHub, or of the remote-tracking branch on
-  Gitea. That is why `-D`, which a squash merge needs, does not drop unpushed commits.
+  request: an ancestor of the merged head commit. That is why `-D`, which a squash merge needs, does not drop unpushed commits.
 - A worktree with uncommitted changes is left on its branch. Local steps that fail, for example
   because the base branch is checked out in another worktree, are shown as warnings; the merge itself
   has already succeeded.
 
-Git, `gh`, and `tea` run with terminal prompts disabled and SSH in batch mode (unless
+Git and `gh` run with terminal prompts disabled and SSH in batch mode (unless
 `GIT_SSH_COMMAND` is set), so a missing credential fails instead of hanging the popup.
 
 ## Configuration

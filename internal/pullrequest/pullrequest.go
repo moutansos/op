@@ -1,19 +1,20 @@
-// Package pullrequest links a project checkout to its forge pull requests and
-// merges them. GitHub repositories use the gh CLI; every other host is treated
-// as Gitea and uses the tea CLI. Neither CLI is ever run through a shell.
+// Package pullrequest links a project checkout to its forge pull requests,
+// their CI checks and diffs, and merges them. GitHub repositories use the gh
+// CLI, which is never run through a shell. Every other host is treated as
+// Gitea and is called over its REST API with the token of the matching tea
+// login.
 package pullrequest
 
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,7 +23,7 @@ import (
 	"github.com/moutansos/op/internal/domain"
 )
 
-// Forge identifies the CLI used for a repository's remote.
+// Forge identifies the kind of host behind a repository's remote.
 type Forge string
 
 const (
@@ -54,7 +55,8 @@ type Workspace struct {
 	Forge     Forge
 }
 
-// Checks summarizes CI results. Gitea pull requests do not report them.
+// Checks summarizes CI results. Gitea only reports them once a pull
+// request's checks are loaded.
 type Checks struct {
 	Passed  int
 	Failed  int
@@ -64,15 +66,14 @@ type Checks struct {
 func (c Checks) Total() int { return c.Passed + c.Failed + c.Pending }
 
 type PullRequest struct {
-	Number     int
-	Title      string
-	State      string
-	Author     string
-	URL        string
-	Body       string
-	HeadBranch string
-	BaseBranch string
-	// HeadCommit and CrossRepository are reported by GitHub only.
+	Number          int
+	Title           string
+	State           string
+	Author          string
+	URL             string
+	Body            string
+	HeadBranch      string
+	BaseBranch      string
 	HeadCommit      string
 	CrossRepository bool
 	Draft           bool
@@ -165,25 +166,86 @@ func (execRunner) Run(ctx context.Context, command Command) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+// HTTPDoer sends Gitea API requests.
+type HTTPDoer interface {
+	Do(*http.Request) (*http.Response, error)
+}
+
+// Dependencies replace the process, HTTP, and credential boundaries in tests.
+type Dependencies struct {
+	Runner   Runner
+	LookPath func(string) (string, error)
+	HTTP     HTTPDoer
+	// GiteaLogin finds the API URL and token for a Gitea host.
+	GiteaLogin func(host string) (GiteaLogin, error)
+}
+
 // Client reads and merges the pull requests of the checkout containing Directory.
 type Client struct {
-	directory string
-	runner    Runner
-	lookPath  func(string) (string, error)
+	directory  string
+	runner     Runner
+	lookPath   func(string) (string, error)
+	http       HTTPDoer
+	giteaLogin func(string) (GiteaLogin, error)
 }
 
 func New(directory string) *Client {
-	return NewWithRunner(directory, execRunner{}, exec.LookPath)
+	return NewWithDependencies(directory, Dependencies{})
 }
 
 func NewWithRunner(directory string, runner Runner, lookPath func(string) (string, error)) *Client {
 	if runner == nil {
 		panic("pullrequest: nil runner")
 	}
-	if lookPath == nil {
-		lookPath = exec.LookPath
+	return NewWithDependencies(directory, Dependencies{Runner: runner, LookPath: lookPath})
+}
+
+func NewWithDependencies(directory string, dependencies Dependencies) *Client {
+	client := &Client{
+		directory:  directory,
+		runner:     dependencies.Runner,
+		lookPath:   dependencies.LookPath,
+		http:       dependencies.HTTP,
+		giteaLogin: dependencies.GiteaLogin,
 	}
-	return &Client{directory: directory, runner: runner, lookPath: lookPath}
+	if client.runner == nil {
+		client.runner = execRunner{}
+	}
+	if client.lookPath == nil {
+		client.lookPath = exec.LookPath
+	}
+	if client.http == nil {
+		client.http = &http.Client{Timeout: time.Minute}
+	}
+	if client.giteaLogin == nil {
+		client.giteaLogin = LoadTeaLogin
+	}
+	return client
+}
+
+// forge is one host's implementation of the pull request operations.
+type forge interface {
+	list(context.Context, Workspace) ([]PullRequest, error)
+	// merge returns false when the host accepted the merge without
+	// completing it, for example into a merge queue.
+	merge(context.Context, Workspace, MergeRequest) (bool, error)
+	checks(context.Context, Workspace, PullRequest) ([]Check, error)
+	diff(context.Context, Workspace, PullRequest) ([]byte, error)
+	job(context.Context, Workspace, int64) (Job, error)
+}
+
+func (c *Client) forge(workspace Workspace) (forge, error) {
+	if workspace.Forge == ForgeGitHub {
+		if _, err := c.lookPath("gh"); err != nil {
+			return nil, domain.ResourceError(domain.ErrorCodeDependency, "pullrequest.forge", "gh", "gh executable was not found in PATH", err)
+		}
+		return githubForge{client: c}, nil
+	}
+	login, err := c.giteaLogin(workspace.Host)
+	if err != nil {
+		return nil, err
+	}
+	return giteaForge{client: c, login: login}, nil
 }
 
 // Load resolves the workspace and lists its open pull requests.
@@ -317,24 +379,51 @@ func (c *Client) status(ctx context.Context, directory string) (checkoutStatus, 
 
 // List returns up to 100 open pull requests, most recently created first.
 func (c *Client) List(ctx context.Context, workspace Workspace) ([]PullRequest, error) {
-	const op = "pullrequest.list"
-	if err := c.requireCLI(workspace.Forge); err != nil {
+	forge, err := c.forge(workspace)
+	if err != nil {
 		return nil, err
 	}
-	switch workspace.Forge {
-	case ForgeGitHub:
-		output, err := c.run(ctx, workspace.Directory, "gh", "pr", "list", "--repo", ghRepo(workspace), "--state", "open", "--limit", "100", "--json", githubFields)
-		if err != nil {
-			return nil, commandError(ctx, op, workspace.Repo, "list pull requests", err)
-		}
-		return parseGitHub(output)
-	default:
-		output, err := c.run(ctx, workspace.Directory, "tea", "pulls", "list", "--remote", workspace.Remote, "--state", "open", "--limit", "100", "--output", "json", "--fields", giteaFields)
-		if err != nil {
-			return nil, commandError(ctx, op, workspace.Repo, "list pull requests", err)
-		}
-		return parseGitea(output)
+	return forge.list(ctx, workspace)
+}
+
+// Checks lists the CI checks of a pull request's head commit, failures first.
+func (c *Client) Checks(ctx context.Context, workspace Workspace, pull PullRequest) ([]Check, error) {
+	forge, err := c.forge(workspace)
+	if err != nil {
+		return nil, err
 	}
+	checks, err := forge.checks(ctx, workspace, pull)
+	if err != nil {
+		return nil, err
+	}
+	sortChecks(checks)
+	return checks, nil
+}
+
+// Diff returns a pull request's changes split into files.
+func (c *Client) Diff(ctx context.Context, workspace Workspace, pull PullRequest) ([]DiffFile, error) {
+	forge, err := c.forge(workspace)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := forge.diff(ctx, workspace, pull)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDiff(raw), nil
+}
+
+// Job reads a CI job's steps and log. A log that cannot be read yet, for
+// example while the job runs, is reported in Job.LogError.
+func (c *Client) Job(ctx context.Context, workspace Workspace, check Check) (Job, error) {
+	if check.JobID == 0 {
+		return Job{}, domain.FieldError(domain.ErrorCodeInvalidArgument, "pullrequest.job", "check", "check is not a CI job with a readable log")
+	}
+	forge, err := c.forge(workspace)
+	if err != nil {
+		return Job{}, err
+	}
+	return forge.job(ctx, workspace, check.JobID)
 }
 
 // Merge merges a pull request, optionally deletes its branch, and then moves a
@@ -350,7 +439,8 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	if request.HeadBranch == "" || request.BaseBranch == "" {
 		return MergeResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "branch", "head and base branches are required")
 	}
-	if err := c.requireCLI(workspace.Forge); err != nil {
+	forge, err := c.forge(workspace)
+	if err != nil {
 		return MergeResult{}, err
 	}
 	dir, remote := workspace.Directory, workspace.Remote
@@ -373,30 +463,15 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	localExists := localErr == nil
 	localPushed := deleteBranches && localExists && c.pushed(ctx, dir, remote, localBranch, head, request.HeadCommit)
 
-	number := strconv.Itoa(request.Number)
-	switch workspace.Forge {
-	case ForgeGitHub:
-		args := []string{"pr", "merge", number, "--repo", ghRepo(workspace), "--" + string(request.Method)}
-		if request.HeadCommit != "" {
-			args = append(args, "--match-head-commit", request.HeadCommit)
-		}
-		_, err = c.run(ctx, dir, "gh", args...)
-	default:
-		_, err = c.run(ctx, dir, "tea", "pulls", "merge", "--remote", remote, "--style", string(request.Method), number)
-	}
+	merged, err := forge.merge(ctx, workspace, request)
 	if err != nil {
-		return MergeResult{}, commandError(ctx, op, "#"+number, "merge pull request", err)
+		return MergeResult{}, err
 	}
-
 	var result MergeResult
-	if workspace.Forge == ForgeGitHub {
-		// A merge queue or required checks accept the request without merging.
-		output, err := c.run(ctx, dir, "gh", "pr", "view", number, "--repo", ghRepo(workspace), "--json", "state", "--jq", ".state")
-		if state := strings.TrimSpace(string(output)); err != nil || state != "MERGED" {
-			result.Steps = append(result.Steps, fmt.Sprintf("GitHub accepted #%d but has not merged it yet; it may be queued or waiting for checks.", request.Number))
-			result.Warnings = append(result.Warnings, "Left the branches and checkout unchanged until the merge completes.")
-			return result, nil
-		}
+	if !merged {
+		result.Steps = append(result.Steps, fmt.Sprintf("The forge accepted #%d but has not merged it yet; it may be queued or waiting for checks.", request.Number))
+		result.Warnings = append(result.Warnings, "Left the branches and checkout unchanged until the merge completes.")
+		return result, nil
 	}
 	verb := "Merged"
 	if request.Method == MergeMethodSquash {
@@ -494,17 +569,6 @@ func (c *Client) switchTo(ctx context.Context, dir, remote, base string) error {
 	return nil
 }
 
-func (c *Client) requireCLI(forge Forge) error {
-	name := "tea"
-	if forge == ForgeGitHub {
-		name = "gh"
-	}
-	if _, err := c.lookPath(name); err != nil {
-		return domain.ResourceError(domain.ErrorCodeDependency, "pullrequest.cli", name, name+" executable was not found in PATH", err)
-	}
-	return nil
-}
-
 func (c *Client) run(ctx context.Context, directory, name string, args ...string) ([]byte, error) {
 	return c.runner.Run(ctx, Command{Directory: directory, Name: name, Args: args})
 }
@@ -565,156 +629,6 @@ func parseStatus(output []byte) checkoutStatus {
 		}
 	}
 	return status
-}
-
-const githubFields = "number,title,state,author,url,body,headRefName,headRefOid,isCrossRepository,baseRefName,isDraft,mergeable,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,updatedAt"
-
-type githubPull struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	State  string `json:"state"`
-	Author struct {
-		Login string `json:"login"`
-	} `json:"author"`
-	URL               string        `json:"url"`
-	Body              string        `json:"body"`
-	HeadRefName       string        `json:"headRefName"`
-	HeadRefOid        string        `json:"headRefOid"`
-	IsCrossRepository bool          `json:"isCrossRepository"`
-	BaseRefName       string        `json:"baseRefName"`
-	IsDraft           bool          `json:"isDraft"`
-	Mergeable         string        `json:"mergeable"`
-	ReviewDecision    string        `json:"reviewDecision"`
-	StatusCheckRollup []githubCheck `json:"statusCheckRollup"`
-	Additions         int           `json:"additions"`
-	Deletions         int           `json:"deletions"`
-	ChangedFiles      int           `json:"changedFiles"`
-	UpdatedAt         time.Time     `json:"updatedAt"`
-}
-
-// githubCheck is either a CheckRun (status and conclusion) or a commit
-// StatusContext (state).
-type githubCheck struct {
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	State      string `json:"state"`
-}
-
-func parseGitHub(output []byte) ([]PullRequest, error) {
-	var raw []githubPull
-	if err := json.Unmarshal(output, &raw); err != nil {
-		return nil, domain.NewError(domain.ErrorCodeInternal, "pullrequest.list", "decode gh output", err)
-	}
-	pulls := make([]PullRequest, 0, len(raw))
-	for _, item := range raw {
-		pulls = append(pulls, PullRequest{
-			Number:          item.Number,
-			Title:           clean(item.Title),
-			State:           strings.ToLower(item.State),
-			Author:          clean(item.Author.Login),
-			URL:             clean(item.URL),
-			Body:            clean(item.Body),
-			HeadBranch:      clean(item.HeadRefName),
-			BaseBranch:      clean(item.BaseRefName),
-			HeadCommit:      item.HeadRefOid,
-			CrossRepository: item.IsCrossRepository,
-			Draft:           item.IsDraft,
-			Mergeable:       githubMergeable(item.Mergeable),
-			ReviewDecision:  strings.ToLower(strings.ReplaceAll(item.ReviewDecision, "_", " ")),
-			Checks:          summarizeChecks(item.StatusCheckRollup),
-			Additions:       item.Additions,
-			Deletions:       item.Deletions,
-			ChangedFiles:    item.ChangedFiles,
-			UpdatedAt:       item.UpdatedAt,
-		})
-	}
-	return pulls, nil
-}
-
-func githubMergeable(value string) string {
-	switch value {
-	case "MERGEABLE":
-		return "mergeable"
-	case "CONFLICTING":
-		return "conflicts"
-	default:
-		return "unknown"
-	}
-}
-
-func summarizeChecks(checks []githubCheck) Checks {
-	var summary Checks
-	for _, check := range checks {
-		outcome := check.Conclusion
-		if check.State != "" {
-			outcome = check.State
-		} else if check.Status != "COMPLETED" {
-			outcome = "PENDING"
-		}
-		switch outcome {
-		case "SUCCESS", "NEUTRAL", "SKIPPED":
-			summary.Passed++
-		case "PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "":
-			summary.Pending++
-		default:
-			summary.Failed++
-		}
-	}
-	return summary
-}
-
-const giteaFields = "index,state,author,url,title,body,mergeable,base,head,updated"
-
-type giteaPull struct {
-	Index     json.Number `json:"index"`
-	State     string      `json:"state"`
-	Author    string      `json:"author"`
-	URL       string      `json:"url"`
-	Title     string      `json:"title"`
-	Body      string      `json:"body"`
-	Mergeable string      `json:"mergeable"`
-	Base      string      `json:"base"`
-	Head      string      `json:"head"`
-	Updated   string      `json:"updated"`
-}
-
-func parseGitea(output []byte) ([]PullRequest, error) {
-	output = bytes.TrimSpace(output)
-	if len(output) == 0 {
-		return nil, nil
-	}
-	var raw []giteaPull
-	if err := json.Unmarshal(output, &raw); err != nil {
-		return nil, domain.NewError(domain.ErrorCodeInternal, "pullrequest.list", "decode tea output", err)
-	}
-	pulls := make([]PullRequest, 0, len(raw))
-	for _, item := range raw {
-		number, err := strconv.Atoi(item.Index.String())
-		if err != nil {
-			return nil, domain.NewError(domain.ErrorCodeInternal, "pullrequest.list", "decode tea pull request index", err)
-		}
-		mergeable := "unknown"
-		switch item.Mergeable {
-		case "true":
-			mergeable = "mergeable"
-		case "false":
-			mergeable = "not mergeable"
-		}
-		updated, _ := time.Parse(time.RFC3339, item.Updated)
-		pulls = append(pulls, PullRequest{
-			Number:     number,
-			Title:      clean(item.Title),
-			State:      strings.ToLower(item.State),
-			Author:     clean(item.Author),
-			URL:        clean(item.URL),
-			Body:       clean(item.Body),
-			HeadBranch: clean(item.Head),
-			BaseBranch: clean(item.Base),
-			Mergeable:  mergeable,
-			UpdatedAt:  updated,
-		})
-	}
-	return pulls, nil
 }
 
 // clean removes control characters from forge text so a pull request cannot
