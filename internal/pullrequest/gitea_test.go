@@ -6,15 +6,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moutansos/op/internal/domain"
 )
 
 type route struct {
-	status int
-	body   string
+	status   int
+	body     string
+	location string
 }
 
 // fakeGitea answers "METHOD /api/v1/path?query" routes and records requests.
@@ -46,6 +49,9 @@ func newFakeGitea(t *testing.T, routes map[string]route) *fakeGitea {
 		if answer.status == 0 {
 			answer.status = http.StatusOK
 		}
+		if answer.location != "" {
+			w.Header().Set("Location", answer.location)
+		}
 		w.WriteHeader(answer.status)
 		_, _ = w.Write([]byte(answer.body))
 	}))
@@ -66,12 +72,15 @@ func (f *fakeGitea) client(runner *fakeRunner) *Client {
 
 var giteaWorkspace = Workspace{Directory: "/repos/agents", Branch: "main", Remote: "origin", Host: "code.msyke.dev", Repo: "mSyke/agents", Forge: ForgeGitea}
 
-const giteaPullsPage = "GET /api/v1/repos/mSyke/agents/pulls?state=open&limit=50&page=1"
+const (
+	giteaPullsPage  = "GET /api/v1/repos/mSyke/agents/pulls?state=open&limit=50&page=1"
+	giteaPullsPage2 = "GET /api/v1/repos/mSyke/agents/pulls?state=open&limit=50&page=2"
+)
 
 func TestLoadGiteaListsPullRequestsOverAPI(t *testing.T) {
 	responses := gitWorkspace("https://code.msyke.dev/mSyke/agents.git", cleanFeature)
 	responses["gh auth status --hostname code.msyke.dev"] = failed("not logged in")
-	gitea := newFakeGitea(t, map[string]route{giteaPullsPage: {body: `[
+	gitea := newFakeGitea(t, map[string]route{giteaPullsPage2: {body: `[]`}, giteaPullsPage: {body: `[
 		{"number": 4, "title": "Add thing", "body": "Body", "state": "open", "draft": true, "mergeable": false,
 		 "html_url": "https://code.msyke.dev/mSyke/agents/pulls/4", "user": {"login": "mSyke"},
 		 "head": {"ref": "feature", "label": "feature", "sha": "abc123", "repo": {"full_name": "mSyke/agents"}},
@@ -145,11 +154,14 @@ func TestGiteaMergeReportsConflictAndUnmergedState(t *testing.T) {
 
 func TestGiteaChecksJobAndDiff(t *testing.T) {
 	gitea := newFakeGitea(t, map[string]route{
-		"GET /api/v1/repos/mSyke/agents/commits/abc123/status?limit=100": {body: `{"state": "failure", "statuses": [
+		"GET /api/v1/repos/mSyke/agents/commits/abc123/status?limit=50&page=1": {body: `{"state": "failure", "statuses": [
 			{"context": "PR Gates / build (pull_request)", "status": "success", "target_url": "/mSyke/agents/actions/runs/7/jobs/11", "description": "Successful in 9m1s"},
 			{"context": "PR Gates / test (pull_request)", "status": "failure", "target_url": "/mSyke/agents/actions/runs/7/jobs/12", "description": "Failing after 2m"},
-			{"context": "deploy", "status": "pending", "target_url": "https://ci.example.com/x"}
+			{"context": "deploy", "status": "pending", "target_url": "https://ci.example.com/x"},
+			{"context": "PR Gates / lint (pull_request)", "status": "skipped", "target_url": "/mSyke/agents/actions/runs/7/jobs/13"}
 		]}`},
+		"GET /api/v1/repos/mSyke/agents/commits/abc123/status?limit=50&page=2": {body: `{"statuses": []}`},
+		"GET /api/v1/repos/mSyke/agents/actions/runs/7/jobs?limit=50":          {body: `{"jobs": [{"id": 11}, {"id": 12}, {"id": 13}]}`},
 		"GET /api/v1/repos/mSyke/agents/actions/jobs/12": {body: `{"name": "test", "status": "completed", "conclusion": "failure", "steps": [
 			{"number": 0, "name": "Checkout", "status": "completed", "conclusion": "success"},
 			{"number": 1, "name": "Run tests", "status": "completed", "conclusion": "failure"}
@@ -160,14 +172,14 @@ func TestGiteaChecksJobAndDiff(t *testing.T) {
 	client := gitea.client(&fakeRunner{})
 	pull := PullRequest{Number: 4, HeadCommit: "abc123"}
 	checks, err := client.Checks(context.Background(), giteaWorkspace, pull)
-	if err != nil || len(checks) != 3 {
+	if err != nil || len(checks) != 4 {
 		t.Fatalf("checks = %+v, err = %v", checks, err)
 	}
 	first := checks[0]
-	if first.State != CheckFail || first.Name != "test (pull_request)" || first.Workflow != "PR Gates" || first.JobID != 12 || first.Link != gitea.URL+"/mSyke/agents/actions/runs/7/jobs/12" {
+	if first.State != CheckFail || first.Name != "test (pull_request)" || first.Workflow != "PR Gates" || !first.HasJob || first.RunID != 7 || first.JobID != 12 || first.Link != gitea.URL+"/mSyke/agents/actions/runs/7/jobs/12" {
 		t.Fatalf("first check = %+v", first)
 	}
-	if checks[1].State != CheckPending || checks[1].JobID != 0 || checks[2].State != CheckPass {
+	if checks[1].State != CheckPending || checks[1].HasJob || checks[2].State != CheckPass || checks[3].State != CheckSkipped {
 		t.Fatalf("order = %+v", checks)
 	}
 
@@ -187,9 +199,10 @@ func TestGiteaChecksJobAndDiff(t *testing.T) {
 
 func TestGiteaJobWithoutLogKeepsSteps(t *testing.T) {
 	gitea := newFakeGitea(t, map[string]route{
-		"GET /api/v1/repos/mSyke/agents/actions/jobs/12": {body: `{"name": "test", "status": "in_progress", "steps": []}`},
+		"GET /api/v1/repos/mSyke/agents/actions/runs/7/jobs?limit=50": {body: `{"jobs": [{"id": 12}]}`},
+		"GET /api/v1/repos/mSyke/agents/actions/jobs/12":              {body: `{"name": "test", "status": "in_progress", "steps": []}`},
 	})
-	job, err := gitea.client(&fakeRunner{}).Job(context.Background(), giteaWorkspace, Check{JobID: 12})
+	job, err := gitea.client(&fakeRunner{}).Job(context.Background(), giteaWorkspace, Check{HasJob: true, RunID: 7, JobID: 12})
 	if err != nil || job.State != CheckPending || !strings.Contains(job.LogError, "not available") {
 		t.Fatalf("job = %+v, err = %v", job, err)
 	}
@@ -248,5 +261,129 @@ func TestLoadTeaLoginReadsXDGConfig(t *testing.T) {
 	}
 	if _, err := LoadTeaLogin("other.example.com"); !domain.IsCode(err, domain.ErrorCodeDependency) || !strings.Contains(err.Error(), "tea login add") {
 		t.Fatalf("missing err = %v", err)
+	}
+}
+
+func TestGiteaResolvesLegacyJobIndex(t *testing.T) {
+	gitea := newFakeGitea(t, map[string]route{
+		"GET /api/v1/repos/mSyke/agents/actions/runs/7/jobs?limit=50": {body: `{"jobs": [{"id": 501}, {"id": 502}]}`},
+		"GET /api/v1/repos/mSyke/agents/actions/jobs/501":             {body: `{"name": "first", "status": "completed", "conclusion": "success"}`},
+		"GET /api/v1/repos/mSyke/agents/actions/jobs/501/logs":        {body: "ok\n"},
+		"GET /api/v1/repos/mSyke/agents/actions/jobs/502":             {body: `{"name": "second", "status": "completed", "conclusion": "failure"}`},
+		"GET /api/v1/repos/mSyke/agents/actions/jobs/502/logs":        {body: "bad\n"},
+	})
+	client := gitea.client(&fakeRunner{})
+	// Older Gitea linked .../runs/7/jobs/0 for the run's first job.
+	first, err := client.Job(context.Background(), giteaWorkspace, withJobLink(Check{Link: gitea.URL + "/mSyke/agents/actions/runs/7/jobs/0"}, "127.0.0.1"))
+	if err != nil || first.Name != "first" {
+		t.Fatalf("index 0 = %+v, %v", first, err)
+	}
+	second, err := client.Job(context.Background(), giteaWorkspace, Check{HasJob: true, RunID: 7, JobID: 1})
+	if err != nil || second.Name != "second" {
+		t.Fatalf("index 1 = %+v, %v", second, err)
+	}
+	byID, err := client.Job(context.Background(), giteaWorkspace, Check{HasJob: true, RunID: 7, JobID: 502})
+	if err != nil || byID.Name != "second" {
+		t.Fatalf("id 502 = %+v, %v", byID, err)
+	}
+	if _, err := client.Job(context.Background(), giteaWorkspace, Check{HasJob: true, RunID: 7, JobID: 9}); !domain.IsCode(err, domain.ErrorCodeNotFound) {
+		t.Fatalf("missing job err = %v", err)
+	}
+}
+
+func TestGiteaPaginatesUntilEmptyPage(t *testing.T) {
+	pull := func(number int) string {
+		return `{"number": ` + strconv.Itoa(number) + `, "head": {"ref": "b", "repo": {"full_name": "mSyke/agents"}}, "base": {"ref": "main", "repo": {"full_name": "mSyke/agents"}}}`
+	}
+	// The server caps pages at two items, below the 50 asked for.
+	gitea := newFakeGitea(t, map[string]route{
+		giteaPullsPage:  {body: "[" + pull(1) + "," + pull(2) + "]"},
+		giteaPullsPage2: {body: "[" + pull(3) + "]"},
+		"GET /api/v1/repos/mSyke/agents/pulls?state=open&limit=50&page=3": {body: "[]"},
+	})
+	pulls, err := gitea.client(&fakeRunner{}).List(context.Background(), giteaWorkspace)
+	if err != nil || len(pulls) != 3 {
+		t.Fatalf("pulls = %d, err = %v", len(pulls), err)
+	}
+}
+
+func TestGiteaMergeThatCannotBeConfirmedLeavesCheckoutAlone(t *testing.T) {
+	gitea := newFakeGitea(t, map[string]route{
+		"POST /api/v1/repos/mSyke/agents/pulls/4/merge": {},
+		"GET /api/v1/repos/mSyke/agents/pulls/4":        {status: http.StatusBadGateway},
+	})
+	runner := &fakeRunner{responses: map[string]response{statusCmd: {output: cleanMain}, "git show-ref --verify --quiet refs/heads/feature": failed("")}}
+	result, err := gitea.client(runner).Merge(context.Background(), giteaWorkspace, MergeRequest{Number: 4, HeadBranch: "feature", BaseBranch: "main", Method: MergeMethodMerge})
+	if err != nil || !strings.Contains(strings.Join(result.Steps, " "), "could not be read back") || runner.called("git pull --ff-only") {
+		t.Fatalf("err = %v, result = %+v, calls = %q", err, result, runner.calls)
+	}
+}
+
+func TestGiteaRefusesOversizedResponse(t *testing.T) {
+	gitea := newFakeGitea(t, map[string]route{
+		"GET /api/v1/repos/mSyke/agents/pulls/4.diff": {body: strings.Repeat("x", maxResponseBytes+1)},
+	})
+	_, err := gitea.client(&fakeRunner{}).Diff(context.Background(), giteaWorkspace, PullRequest{Number: 4})
+	if err == nil || !strings.Contains(err.Error(), "larger than 32 MiB") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGiteaRedirectKeepsTokenOnItsHost(t *testing.T) {
+	var leaked bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = leaked || r.Header.Get("Authorization") != ""
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer other.Close()
+	gitea := newFakeGitea(t, map[string]route{
+		giteaPullsPage: {status: http.StatusFound, location: other.URL + "/api/v1/repos/mSyke/agents/pulls"},
+	})
+	// The default client, with op's redirect policy.
+	client := NewWithDependencies("/repos/agents", Dependencies{
+		Runner: &fakeRunner{}, LookPath: allowAll,
+		GiteaLogin: func(string) (GiteaLogin, error) { return GiteaLogin{URL: gitea.URL, Token: "secret"}, nil },
+	})
+	_, err := client.List(context.Background(), giteaWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "refusing to follow a redirect") || leaked {
+		t.Fatalf("err = %v, leaked = %v", err, leaked)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("token appeared in the error: %v", err)
+	}
+}
+
+func TestParseTeaLoginsVariants(t *testing.T) {
+	config := `# tea config
+logins:
+- name: old
+  url: https://code.msyke.dev
+  token: first # written by hand
+  default: false
+- name: main
+  url: https://code.msyke.dev
+  token: second
+  default: true
+  token_expiry: 1700000000
+preferences: {}
+`
+	logins := parseTeaLogins(strings.NewReader(config))
+	if len(logins) != 2 || logins[0].token != "first" || !logins[1].isDefault || logins[1].tokenExpiry != 1700000000 {
+		t.Fatalf("logins = %+v", logins)
+	}
+
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("HOME", t.TempDir())
+	if err := writeFile(root+"/tea/config.yml", config); err != nil {
+		t.Fatal(err)
+	}
+	// The default login wins, and its expiry is honored.
+	login, err := loadTeaLogin("code.msyke.dev", time.Unix(1600000000, 0))
+	if err != nil || login.Token != "second" {
+		t.Fatalf("login = %+v, err = %v", login, err)
+	}
+	if _, err := loadTeaLogin("code.msyke.dev", time.Unix(1800000000, 0)); !domain.IsCode(err, domain.ErrorCodeUnauthorized) || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired err = %v", err)
 	}
 }

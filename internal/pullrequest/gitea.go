@@ -26,8 +26,13 @@ type GiteaLogin struct {
 }
 
 // LoadTeaLogin finds the tea CLI login for host, so op uses the same Gitea
-// credentials as tea without storing its own.
+// credentials as tea without storing its own. When several logins match,
+// tea's default login wins.
 func LoadTeaLogin(host string) (GiteaLogin, error) {
+	return loadTeaLogin(host, time.Now())
+}
+
+func loadTeaLogin(host string, now time.Time) (GiteaLogin, error) {
 	const op = "pullrequest.gitea_login"
 	var candidates []string
 	if root := os.Getenv("XDG_CONFIG_HOME"); root != "" {
@@ -43,21 +48,32 @@ func LoadTeaLogin(host string) (GiteaLogin, error) {
 		}
 		logins := parseTeaLogins(file)
 		file.Close()
-		for _, login := range logins {
-			if !login.matches(host) {
-				continue
+		var match *teaLogin
+		for index := range logins {
+			if logins[index].matches(host) && (match == nil || (logins[index].isDefault && !match.isDefault)) {
+				match = &logins[index]
 			}
-			if login.token == "" {
-				return GiteaLogin{}, domain.ResourceError(domain.ErrorCodeUnauthorized, op, host, "the tea login for this host has no token; run tea login add again with a token", nil)
-			}
-			return GiteaLogin{URL: login.url, Token: login.token}, nil
 		}
+		if match == nil {
+			continue
+		}
+		if match.token == "" {
+			return GiteaLogin{}, domain.ResourceError(domain.ErrorCodeUnauthorized, op, host, "the tea login for this host has no token; run tea login add again with a token", nil)
+		}
+		if match.tokenExpiry > 0 && now.Unix() >= match.tokenExpiry {
+			// tea refreshes OAuth tokens itself; op only reads them.
+			return GiteaLogin{}, domain.ResourceError(domain.ErrorCodeUnauthorized, op, host, "the tea login token for this host has expired; run any tea command, such as tea whoami, to refresh it", nil)
+		}
+		return GiteaLogin{URL: match.url, Token: match.token}, nil
 	}
 	return GiteaLogin{}, domain.ResourceError(domain.ErrorCodeDependency, op, host, "no tea login for this host; run tea login add", nil)
 }
 
 type teaLogin struct {
 	url, token, sshHost string
+	isDefault           bool
+	// tokenExpiry is a Unix time, or 0 for a token that does not expire.
+	tokenExpiry int64
 }
 
 func (l teaLogin) matches(host string) bool {
@@ -69,7 +85,8 @@ func (l teaLogin) matches(host string) bool {
 }
 
 // parseTeaLogins reads the logins list of tea's YAML config. It handles the
-// flat mappings tea writes rather than general YAML.
+// flat mappings tea writes, with list items indented or not, rather than
+// general YAML.
 func parseTeaLogins(reader io.Reader) []teaLogin {
 	var logins []teaLogin
 	inLogins := false
@@ -80,16 +97,17 @@ func parseTeaLogins(reader io.Reader) []teaLogin {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if line == trimmed {
+		item := strings.HasPrefix(trimmed, "- ") || trimmed == "-"
+		if line == trimmed && !item {
 			inLogins = strings.HasPrefix(trimmed, "logins:")
 			continue
 		}
 		if !inLogins {
 			continue
 		}
-		if rest, found := strings.CutPrefix(trimmed, "- "); found {
+		if item {
 			logins = append(logins, teaLogin{})
-			trimmed = rest
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
 		}
 		if len(logins) == 0 {
 			continue
@@ -98,7 +116,7 @@ func parseTeaLogins(reader io.Reader) []teaLogin {
 		if !found {
 			continue
 		}
-		value = unquoteYAML(strings.TrimSpace(value))
+		value = yamlScalar(strings.TrimSpace(value))
 		current := &logins[len(logins)-1]
 		switch strings.TrimSpace(key) {
 		case "url":
@@ -107,12 +125,18 @@ func parseTeaLogins(reader io.Reader) []teaLogin {
 			current.token = value
 		case "ssh_host":
 			current.sshHost = value
+		case "default":
+			current.isDefault = value == "true"
+		case "token_expiry":
+			current.tokenExpiry, _ = strconv.ParseInt(value, 10, 64)
 		}
 	}
 	return logins
 }
 
-func unquoteYAML(value string) string {
+// yamlScalar unquotes a quoted value, or drops a trailing " # comment" from
+// a plain one.
+func yamlScalar(value string) string {
 	if len(value) >= 2 && (value[0] == '"' && value[len(value)-1] == '"' || value[0] == '\'' && value[len(value)-1] == '\'') {
 		if value[0] == '"' {
 			if unquoted, err := strconv.Unquote(value); err == nil {
@@ -121,8 +145,14 @@ func unquoteYAML(value string) string {
 		}
 		return strings.ReplaceAll(value[1:len(value)-1], "''", "'")
 	}
+	if index := strings.Index(value, " #"); index >= 0 {
+		value = strings.TrimSpace(value[:index])
+	}
 	return value
 }
+
+// maxResponseBytes bounds one API response, such as a diff or job log.
+const maxResponseBytes = 32 << 20
 
 // giteaForge calls the Gitea REST API. Its Actions endpoints mirror GitHub's.
 type giteaForge struct {
@@ -174,16 +204,19 @@ func (g giteaForge) request(ctx context.Context, method, path string, body any) 
 		return nil, err
 	}
 	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > maxResponseBytes {
+		return nil, fmt.Errorf("the response is larger than %d MiB", maxResponseBytes>>20)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		var decoded struct {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(data, &decoded)
-		return nil, &apiError{status: response.StatusCode, message: clean(decoded.Message)}
+		return nil, &apiError{status: response.StatusCode, message: cleanLine(decoded.Message)}
 	}
 	return data, nil
 }
@@ -257,13 +290,13 @@ func (p giteaPull) pullRequest() PullRequest {
 	}
 	pull := PullRequest{
 		Number:          p.Number,
-		Title:           clean(p.Title),
+		Title:           cleanLine(p.Title),
 		State:           strings.ToLower(p.State),
-		Author:          clean(p.User.Login),
-		URL:             clean(p.HTMLURL),
+		Author:          cleanLine(p.User.Login),
+		URL:             cleanLine(p.HTMLURL),
 		Body:            clean(p.Body),
-		HeadBranch:      clean(head),
-		BaseBranch:      clean(p.Base.Ref),
+		HeadBranch:      cleanLine(head),
+		BaseBranch:      cleanLine(p.Base.Ref),
 		HeadCommit:      p.Head.SHA,
 		CrossRepository: cross,
 		Draft:           p.Draft,
@@ -276,26 +309,52 @@ func (p giteaPull) pullRequest() PullRequest {
 	return pull
 }
 
-const giteaPageSize = 50
+// Gitea caps page sizes at its MAX_RESPONSE_ITEMS setting, which may be
+// below what is asked for, so pages are read until one comes back empty.
+const (
+	giteaPageSize = 50
+	giteaMaxPages = 10
+)
+
+// pages calls fetch for successive pages until it reports none, or until
+// limit items or giteaMaxPages pages were read.
+func pages(limit int, fetch func(page int) (int, error)) error {
+	total := 0
+	for page := 1; page <= giteaMaxPages && total < limit; page++ {
+		count, err := fetch(page)
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return nil
+		}
+		total += count
+	}
+	return nil
+}
 
 func (g giteaForge) list(ctx context.Context, workspace Workspace) ([]PullRequest, error) {
 	var pulls []PullRequest
-	for page := 1; page <= 2; page++ {
+	err := pages(100, func(page int) (int, error) {
 		path := g.repoPath(workspace, fmt.Sprintf("/pulls?state=open&limit=%d&page=%d", giteaPageSize, page))
 		data, err := g.request(ctx, http.MethodGet, path, nil)
 		if err != nil {
-			return nil, g.fail(ctx, "pullrequest.list", workspace.Repo, "list pull requests", err)
+			return 0, g.fail(ctx, "pullrequest.list", workspace.Repo, "list pull requests", err)
 		}
 		var raw []giteaPull
 		if err := json.Unmarshal(data, &raw); err != nil {
-			return nil, domain.NewError(domain.ErrorCodeInternal, "pullrequest.list", "decode Gitea pull requests", err)
+			return 0, domain.NewError(domain.ErrorCodeInternal, "pullrequest.list", "decode Gitea pull requests", err)
 		}
 		for _, item := range raw {
 			pulls = append(pulls, item.pullRequest())
 		}
-		if len(raw) < giteaPageSize {
-			break
-		}
+		return len(raw), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(pulls) > 100 {
+		pulls = pulls[:100]
 	}
 	return pulls, nil
 }
@@ -311,10 +370,13 @@ func (g giteaForge) merge(ctx context.Context, workspace Workspace, request Merg
 	}
 	data, err := g.request(ctx, http.MethodGet, g.repoPath(workspace, "/pulls/"+number), nil)
 	if err != nil {
-		return false, nil
+		return false, &unconfirmedMerge{err: err}
 	}
 	var pull giteaPull
-	return json.Unmarshal(data, &pull) == nil && pull.Merged, nil
+	if err := json.Unmarshal(data, &pull); err != nil {
+		return false, &unconfirmedMerge{err: err}
+	}
+	return pull.Merged, nil
 }
 
 type giteaStatus struct {
@@ -328,33 +390,43 @@ func (g giteaForge) checks(ctx context.Context, workspace Workspace, pull PullRe
 	if pull.HeadCommit == "" {
 		return nil, nil
 	}
-	path := g.repoPath(workspace, "/commits/"+url.PathEscape(pull.HeadCommit)+"/status?limit=100")
-	data, err := g.request(ctx, http.MethodGet, path, nil)
+	var statuses []giteaStatus
+	err := pages(500, func(page int) (int, error) {
+		path := g.repoPath(workspace, fmt.Sprintf("/commits/%s/status?limit=%d&page=%d", url.PathEscape(pull.HeadCommit), giteaPageSize, page))
+		data, err := g.request(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return 0, g.fail(ctx, "pullrequest.checks", "#"+strconv.Itoa(pull.Number), "list checks", err)
+		}
+		var combined struct {
+			Statuses []giteaStatus `json:"statuses"`
+		}
+		if err := json.Unmarshal(data, &combined); err != nil {
+			return 0, domain.NewError(domain.ErrorCodeInternal, "pullrequest.checks", "decode Gitea statuses", err)
+		}
+		statuses = append(statuses, combined.Statuses...)
+		return len(combined.Statuses), nil
+	})
 	if err != nil {
-		return nil, g.fail(ctx, "pullrequest.checks", "#"+strconv.Itoa(pull.Number), "list checks", err)
+		return nil, err
 	}
-	var combined struct {
-		Statuses []giteaStatus `json:"statuses"`
+	host := ""
+	if base, err := url.Parse(g.login.URL); err == nil {
+		host = base.Hostname()
 	}
-	if err := json.Unmarshal(data, &combined); err != nil {
-		return nil, domain.NewError(domain.ErrorCodeInternal, "pullrequest.checks", "decode Gitea statuses", err)
-	}
-	checks := make([]Check, 0, len(combined.Statuses))
-	for _, status := range combined.Statuses {
-		link := g.absolute(clean(status.TargetURL))
-		name, workflow := clean(status.Context), ""
+	checks := make([]Check, 0, len(statuses))
+	for _, status := range statuses {
+		name, workflow := cleanLine(status.Context), ""
 		// Gitea Actions contexts read "Workflow / job (event)".
 		if before, after, found := strings.Cut(name, " / "); found {
 			workflow, name = before, after
 		}
-		checks = append(checks, Check{
+		checks = append(checks, withJobLink(Check{
 			Name:        name,
 			Workflow:    workflow,
-			Description: clean(status.Description),
-			Link:        link,
+			Description: cleanLine(status.Description),
+			Link:        g.absolute(cleanLine(status.TargetURL)),
 			State:       giteaStatusState(status.Status),
-			JobID:       jobIDFromLink(link),
-		})
+		}, host))
 	}
 	return checks, nil
 }
@@ -379,6 +451,8 @@ func giteaStatusState(status string) CheckState {
 		return CheckFail
 	case "warning":
 		return CheckNeutral
+	case "skipped":
+		return CheckSkipped
 	default:
 		return CheckPending
 	}
@@ -393,7 +467,11 @@ func (g giteaForge) diff(ctx context.Context, workspace Workspace, pull PullRequ
 	return data, nil
 }
 
-func (g giteaForge) job(ctx context.Context, workspace Workspace, id int64) (Job, error) {
+func (g giteaForge) job(ctx context.Context, workspace Workspace, check Check) (Job, error) {
+	id, err := g.resolveJob(ctx, workspace, check)
+	if err != nil {
+		return Job{}, err
+	}
 	path := g.repoPath(workspace, "/actions/jobs/"+strconv.FormatInt(id, 10))
 	data, err := g.request(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -410,4 +488,33 @@ func (g giteaForge) job(ctx context.Context, workspace Workspace, id int64) (Job
 	}
 	job.Log = cleanLog(logs)
 	return job, nil
+}
+
+// resolveJob turns a status link's job number into a job ID. Gitea 1.26 and
+// later link job IDs, but earlier versions, and statuses written before an
+// upgrade, link the job's index within its run. The run's job list tells
+// them apart: a job with that ID wins, otherwise the number is an index.
+func (g giteaForge) resolveJob(ctx context.Context, workspace Workspace, check Check) (int64, error) {
+	path := g.repoPath(workspace, fmt.Sprintf("/actions/runs/%d/jobs?limit=%d", check.RunID, giteaPageSize))
+	data, err := g.request(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return 0, g.fail(ctx, "pullrequest.job", path, "list the run's jobs", err)
+	}
+	var run struct {
+		Jobs []struct {
+			ID int64 `json:"id"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(data, &run); err != nil {
+		return 0, domain.NewError(domain.ErrorCodeInternal, "pullrequest.job", "decode the run's jobs", err)
+	}
+	for _, job := range run.Jobs {
+		if job.ID == check.JobID {
+			return job.ID, nil
+		}
+	}
+	if check.JobID >= 0 && check.JobID < int64(len(run.Jobs)) {
+		return run.Jobs[check.JobID].ID, nil
+	}
+	return 0, domain.ResourceError(domain.ErrorCodeNotFound, "pullrequest.job", check.Link, "the run has no such job", nil)
 }

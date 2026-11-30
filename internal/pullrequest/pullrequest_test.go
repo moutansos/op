@@ -415,3 +415,16 @@ func TestMergeValidatesRequest(t *testing.T) {
 }
 
 var errExit = errors.New("exit status 1")
+
+func TestMergeOnGitHubThatCannotBeConfirmedLeavesCheckoutAlone(t *testing.T) {
+	responses := mergeResponses()
+	responses[githubStateCmd] = failed("HTTP 502")
+	runner := &fakeRunner{responses: responses}
+	result, err := NewWithRunner("/repos/op", runner, allowAll).Merge(context.Background(), githubWorkspace, featureRequest(MergeMethodMerge, true))
+	if err != nil || !strings.Contains(strings.Join(result.Steps, " "), "could not be read back") || len(result.Warnings) != 1 {
+		t.Fatalf("err = %v, result = %+v", err, result)
+	}
+	if runner.called("git push origin --delete refs/heads/feature") || runner.called("git switch main") {
+		t.Fatalf("unconfirmed merge changed branches: %q", runner.calls)
+	}
+}

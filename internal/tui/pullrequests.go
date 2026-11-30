@@ -50,17 +50,28 @@ const (
 
 var prTabNames = []string{"Overview", "Checks", "Diff"}
 
-// defaultChecksRefresh re-reads checks while any are still running.
-const defaultChecksRefresh = 10 * time.Second
+// defaultChecksRefresh re-reads checks while any are still running. Each
+// refresh that changes nothing doubles the wait, up to maxChecksBackoff, so
+// a required check that never reports does not poll forever at full rate.
+const (
+	defaultChecksRefresh = 10 * time.Second
+	maxChecksBackoff     = 2 * time.Minute
+)
 
+// prChecks and prDiff belong to the head commit they were loaded for; a
+// push to the pull request makes them stale.
 type prChecks struct {
-	checks  []pullrequest.Check
-	err     error
-	loading bool
-	loaded  bool
+	head        string
+	checks      []pullrequest.Check
+	err         error
+	loading     bool
+	loaded      bool
+	backoff     time.Duration
+	nextRefresh time.Time
 }
 
 type prDiff struct {
+	head    string
 	files   []pullrequest.DiffFile
 	rows    []diffRow
 	starts  []int
@@ -91,18 +102,20 @@ type pullRequestMergedMsg struct {
 
 type prChecksLoadedMsg struct {
 	number int
+	head   string
 	checks []pullrequest.Check
 	err    error
 }
 
 type prDiffLoadedMsg struct {
 	number int
+	head   string
 	files  []pullrequest.DiffFile
 	err    error
 }
 
 type prJobLoadedMsg struct {
-	id  int64
+	id  string
 	job pullrequest.Job
 	err error
 }
@@ -126,7 +139,7 @@ type pullRequestModel struct {
 	jobCheck    pullrequest.Check
 	checks      map[int]*prChecks
 	diffs       map[int]*prDiff
-	jobs        map[int64]*prJob
+	jobs        map[string]*prJob
 	pending     *pullRequestAction
 	merging     bool
 	result      *pullrequest.MergeResult
@@ -135,13 +148,14 @@ type pullRequestModel struct {
 	height      int
 	// refreshInterval paces re-reading running checks; 0 disables it.
 	refreshInterval time.Duration
+	now             func() time.Time
 }
 
 func newPullRequestModel(ctx context.Context, service PullRequestService) pullRequestModel {
 	ctx, cancel := context.WithCancel(ctx)
 	return pullRequestModel{
-		ctx: ctx, cancel: cancel, service: service, loading: true, width: 80, height: 24, refreshInterval: defaultChecksRefresh,
-		checks: make(map[int]*prChecks), diffs: make(map[int]*prDiff), jobs: make(map[int64]*prJob),
+		ctx: ctx, cancel: cancel, service: service, loading: true, width: 80, height: 24, refreshInterval: defaultChecksRefresh, now: time.Now,
+		checks: make(map[int]*prChecks), diffs: make(map[int]*prDiff), jobs: make(map[string]*prJob),
 	}
 }
 
@@ -182,7 +196,8 @@ func (m pullRequestModel) mergeCmd(pull pullrequest.PullRequest, action pullRequ
 }
 
 // loadChecksCmd starts loading the viewed pull request's checks unless they
-// are already loading.
+// are loading or loaded for its current head commit. A new head commit
+// discards checks loaded for the old one.
 func (m pullRequestModel) loadChecksCmd(force bool) tea.Cmd {
 	pull, ok := m.viewed()
 	if !ok {
@@ -193,14 +208,16 @@ func (m pullRequestModel) loadChecksCmd(force bool) tea.Cmd {
 		state = &prChecks{}
 		m.checks[pull.Number] = state
 	}
-	if state.loading || (state.loaded && !force) {
+	if state.head != pull.HeadCommit {
+		*state = prChecks{}
+	} else if state.loading || (state.loaded && !force) {
 		return nil
 	}
-	state.loading = true
+	state.head, state.loading = pull.HeadCommit, true
 	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
 	return func() tea.Msg {
 		checks, err := service.Checks(ctx, workspace, pull)
-		return prChecksLoadedMsg{number: pull.Number, checks: checks, err: err}
+		return prChecksLoadedMsg{number: pull.Number, head: pull.HeadCommit, checks: checks, err: err}
 	}
 }
 
@@ -214,23 +231,25 @@ func (m pullRequestModel) loadDiffCmd(force bool) tea.Cmd {
 		state = &prDiff{}
 		m.diffs[pull.Number] = state
 	}
-	if state.loading || (state.loaded && !force) {
+	if state.head != pull.HeadCommit {
+		*state = prDiff{}
+	} else if state.loading || (state.loaded && !force) {
 		return nil
 	}
-	state.loading = true
+	state.head, state.loading = pull.HeadCommit, true
 	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
 	return func() tea.Msg {
 		files, err := service.Diff(ctx, workspace, pull)
-		return prDiffLoadedMsg{number: pull.Number, files: files, err: err}
+		return prDiffLoadedMsg{number: pull.Number, head: pull.HeadCommit, files: files, err: err}
 	}
 }
 
 func (m pullRequestModel) loadJobCmd(force bool) tea.Cmd {
 	check := m.jobCheck
-	state := m.jobs[check.JobID]
+	state := m.jobs[check.JobKey()]
 	if state == nil {
 		state = &prJob{}
-		m.jobs[check.JobID] = state
+		m.jobs[check.JobKey()] = state
 	}
 	if state.loading || (state.loaded && !force) {
 		return nil
@@ -239,7 +258,7 @@ func (m pullRequestModel) loadJobCmd(force bool) tea.Cmd {
 	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
 	return func() tea.Msg {
 		job, err := service.Job(ctx, workspace, check)
-		return prJobLoadedMsg{id: check.JobID, job: job, err: err}
+		return prJobLoadedMsg{id: check.JobKey(), job: job, err: err}
 	}
 }
 
@@ -258,7 +277,12 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.snapshot, m.loaded = msg.snapshot, true
 		m.applySnapshot(first)
 		if m.screen != prListScreen {
-			return m, m.loadChecksCmd(false)
+			// Reloads only when the head commit moved since the last load.
+			cmds := []tea.Cmd{m.loadChecksCmd(false)}
+			if m.tab == prDiffTab {
+				cmds = append(cmds, m.loadDiffCmd(false))
+			}
+			return m, tea.Batch(cmds...)
 		}
 	case pullRequestMergedMsg:
 		m.merging = false
@@ -272,18 +296,41 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.loadCmd()
 	case prChecksLoadedMsg:
 		state := m.checks[msg.number]
-		if state == nil {
-			return m, nil
+		if state == nil || state.head != msg.head {
+			return m, nil // for a head commit that has since moved
 		}
+		// Keep the cursor on the same check when a refresh re-sorts them.
+		var selected *pullrequest.Check
+		if msg.number == m.detail && m.checkCursor < len(state.checks) {
+			check := state.checks[m.checkCursor]
+			selected = &check
+		}
+		unchanged := state.loaded && msg.err == nil && pullrequest.Summarize(msg.checks) == pullrequest.Summarize(state.checks)
 		// A failed refresh keeps the checks that were already shown.
 		state.loading, state.loaded, state.err = false, true, msg.err
 		if msg.err == nil {
 			state.checks = msg.checks
 		}
-		m.checkCursor = max(0, min(m.checkCursor, len(state.checks)-1))
+		if unchanged {
+			state.backoff = min(max(2*state.backoff, m.refreshInterval), maxChecksBackoff)
+		} else {
+			state.backoff = m.refreshInterval
+		}
+		state.nextRefresh = m.now().Add(state.backoff)
+		if msg.number == m.detail {
+			m.checkCursor = max(0, min(m.checkCursor, len(state.checks)-1))
+			if selected != nil {
+				for index, check := range state.checks {
+					if check.Name == selected.Name && check.Workflow == selected.Workflow {
+						m.checkCursor = index
+						break
+					}
+				}
+			}
+		}
 	case prDiffLoadedMsg:
 		state := m.diffs[msg.number]
-		if state == nil {
+		if state == nil || state.head != msg.head {
 			return m, nil
 		}
 		state.loading, state.loaded, state.err = false, true, msg.err
@@ -298,13 +345,23 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		refresh := state.loaded
+		viewing := m.screen == prJobScreen && m.jobCheck.JobKey() == msg.id
+		atEnd := viewing && m.scroll >= len(state.lines)-m.bodyHeight()
+		wasRunning := state.job.State == pullrequest.CheckPending
 		state.loading, state.loaded, state.err = false, true, msg.err
 		if msg.err == nil {
 			state.job = msg.job
 			state.lines, state.errors, state.groups = parseLog(msg.job.Log)
 		}
-		if m.screen == prJobScreen && m.jobCheck.JobID == msg.id && !refresh {
+		switch {
+		case !viewing:
+		case !refresh:
 			m.scroll = initialLogScroll(state, m.bodyHeight())
+		case wasRunning && state.job.State == pullrequest.CheckFail && len(state.errors) > 0:
+			m.scroll = initialLogScroll(state, m.bodyHeight())
+		case atEnd:
+			// Follow a running job's log as it grows.
+			m.scroll = len(state.lines)
 		}
 		m.clampScroll()
 	case prChecksTickMsg:
@@ -321,11 +378,11 @@ func (m pullRequestModel) refreshRunningCmd() tea.Cmd {
 		return nil
 	}
 	var cmds []tea.Cmd
-	if state := m.checks[m.detail]; state != nil && state.loaded && pullrequest.Summarize(state.checks).Pending > 0 {
+	if state := m.checks[m.detail]; state != nil && state.loaded && pullrequest.Summarize(state.checks).Pending > 0 && !m.now().Before(state.nextRefresh) {
 		cmds = append(cmds, m.loadChecksCmd(true))
 	}
 	if m.screen == prJobScreen {
-		if state := m.jobs[m.jobCheck.JobID]; state != nil && state.loaded && state.job.State == pullrequest.CheckPending {
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil && state.loaded && state.job.State == pullrequest.CheckPending {
 			cmds = append(cmds, m.loadJobCmd(true))
 		}
 	}
@@ -530,13 +587,13 @@ func (m pullRequestModel) handleChecksKey(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		check := state.checks[m.checkCursor]
-		if check.JobID == 0 {
+		if !check.HasJob {
 			m.result = nil
 			m.err = fmt.Errorf("%s is not an Actions job, so its log cannot be shown here; see %s", check.Name, check.Link)
 			return m, nil
 		}
 		m.screen, m.jobCheck, m.scroll, m.err = prJobScreen, check, 0, nil
-		if state := m.jobs[check.JobID]; state != nil && state.loaded {
+		if state := m.jobs[check.JobKey()]; state != nil && state.loaded {
 			m.scroll = initialLogScroll(state, m.bodyHeight())
 		}
 		return m, m.loadJobCmd(false)
@@ -552,11 +609,11 @@ func (m pullRequestModel) handleJobKey(key string) (tea.Model, tea.Cmd) {
 	case "r":
 		return m, m.loadJobCmd(true)
 	case "e", "E":
-		if state := m.jobs[m.jobCheck.JobID]; state != nil {
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil {
 			m.scroll = nextMarkScroll(state.errors, m.scroll, 3, key == "e")
 		}
 	case "n", "p", "]", "[":
-		if state := m.jobs[m.jobCheck.JobID]; state != nil {
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil {
 			m.scroll = nextMarkScroll(state.groups, m.scroll, 0, key == "n" || key == "]")
 		}
 	default:
@@ -608,7 +665,7 @@ func (m *pullRequestModel) diffFileKey(key string) {
 func (m pullRequestModel) contentLength() int {
 	switch {
 	case m.screen == prJobScreen:
-		if state := m.jobs[m.jobCheck.JobID]; state != nil {
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil {
 			return len(state.lines)
 		}
 	case m.screen == prDetailScreen && m.tab == prDiffTab:

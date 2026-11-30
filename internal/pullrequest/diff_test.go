@@ -83,3 +83,25 @@ func TestSplitGitPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDiffEdgeCases(t *testing.T) {
+	// A blank context line with its leading space stripped, a hunk without
+	// counts, and a quoted rename.
+	raw := "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n\n-three\n+THREE\n" +
+		"@@ -9 +9 @@\n-x\n+y\n" +
+		"diff --git \"a/t\\tab\" \"b/new\\tname\"\nsimilarity index 100%\nrename from \"t\\tab\"\nrename to \"new\\tname\"\n"
+	files := ParseDiff([]byte(raw))
+	if len(files) != 2 {
+		t.Fatalf("files = %+v", files)
+	}
+	lines := files[0].Lines
+	if len(lines) != 8 || lines[2].Kind != DiffContext || lines[2].Old != 2 || lines[2].New != 2 || lines[4].New != 3 {
+		t.Fatalf("lines = %+v", lines)
+	}
+	if lines[6].Kind != DiffRemoved || lines[6].Old != 9 || lines[7].New != 9 {
+		t.Fatalf("count-less hunk = %+v", lines[5:])
+	}
+	if files[1].OldPath != "t\tab" || files[1].Path != "new\tname" || files[1].Status != DiffRenamed {
+		t.Fatalf("rename = %+v", files[1])
+	}
+}
