@@ -194,7 +194,7 @@ func (m pullRequestModel) pullMeta(pull pullrequest.PullRequest) string {
 	}
 	meta = append(meta, branchStyle.Render(pull.HeadBranch)+dimStyle.Render(" → ")+branchStyle.Render(pull.BaseBranch))
 	additions, deletions, files := pull.Additions, pull.Deletions, pull.ChangedFiles
-	if state := m.diffs[pull.Number]; state != nil && state.loaded && state.err == nil {
+	if state := m.diffs[pull.Number]; state != nil && state.loaded && state.err == nil && state.head == pull.HeadCommit {
 		additions, deletions, files = 0, 0, len(state.files)
 		for _, file := range state.files {
 			additions += file.Additions
@@ -209,7 +209,7 @@ func (m pullRequestModel) pullMeta(pull pullrequest.PullRequest) string {
 
 // pullChecks is the best known check summary: loaded checks, else the list's.
 func (m pullRequestModel) pullChecks(pull pullrequest.PullRequest) (pullrequest.Checks, bool) {
-	if state := m.checks[pull.Number]; state != nil && state.loaded && state.err == nil && len(state.checks) > 0 {
+	if state := m.checks[pull.Number]; state != nil && state.loaded && state.err == nil && state.head == pull.HeadCommit && len(state.checks) > 0 {
 		return pullrequest.Summarize(state.checks), true
 	}
 	return pull.Checks, pull.Checks.Total() > 0
@@ -248,7 +248,7 @@ func (m pullRequestModel) jobHeader(width int) []string {
 		crumb += dimStyle.Render(" · " + strings.Join(details, " · "))
 	}
 	lines := []string{ansi.Truncate(crumb, width, "…")}
-	state := m.jobs[check.JobID]
+	state := m.jobs[check.JobKey()]
 	if state == nil || !state.loaded || len(state.job.Steps) == 0 {
 		return lines
 	}
@@ -327,7 +327,8 @@ func (m pullRequestModel) listLines(width, height int) []string {
 	authors := make([]string, len(pulls))
 	checksWidth, branchWidth, authorWidth := 0, 0, 0
 	for index, pull := range pulls {
-		checks[index] = checkCounts(pull.Checks)
+		summary, _ := m.pullChecks(pull)
+		checks[index] = checkCounts(summary)
 		branches[index] = branchStyle.Render(truncateLeft(pull.HeadBranch, 28)) + dimStyle.Render(" → ") + branchStyle.Render(pull.BaseBranch)
 		authors[index] = pull.Author
 		if !pull.UpdatedAt.IsZero() {
@@ -565,7 +566,7 @@ func (m pullRequestModel) checkLines(width, height int) []string {
 			}
 			detail += check.Description
 		}
-		if check.JobID == 0 && check.Link != "" {
+		if !check.HasJob && check.Link != "" {
 			detail += " ↗"
 		}
 		row += "  " + dimStyle.Render(detail)
@@ -579,7 +580,7 @@ func (m pullRequestModel) checkLines(width, height int) []string {
 }
 
 func (m pullRequestModel) jobLines(width, height int) []string {
-	state := m.jobs[m.jobCheck.JobID]
+	state := m.jobs[m.jobCheck.JobKey()]
 	switch {
 	case state == nil || (state.loading && !state.loaded):
 		return []string{"", dimStyle.Render("  Loading job…")}

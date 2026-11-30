@@ -215,7 +215,7 @@ func NewWithDependencies(directory string, dependencies Dependencies) *Client {
 		client.lookPath = exec.LookPath
 	}
 	if client.http == nil {
-		client.http = &http.Client{Timeout: time.Minute}
+		client.http = &http.Client{Timeout: time.Minute, CheckRedirect: sameOriginRedirect}
 	}
 	if client.giteaLogin == nil {
 		client.giteaLogin = LoadTeaLogin
@@ -228,10 +228,12 @@ type forge interface {
 	list(context.Context, Workspace) ([]PullRequest, error)
 	// merge returns false when the host accepted the merge without
 	// completing it, for example into a merge queue.
+	// An *unconfirmedMerge error means the merge request succeeded but its
+	// outcome could not be read back.
 	merge(context.Context, Workspace, MergeRequest) (bool, error)
 	checks(context.Context, Workspace, PullRequest) ([]Check, error)
 	diff(context.Context, Workspace, PullRequest) ([]byte, error)
-	job(context.Context, Workspace, int64) (Job, error)
+	job(context.Context, Workspace, Check) (Job, error)
 }
 
 func (c *Client) forge(workspace Workspace) (forge, error) {
@@ -377,7 +379,7 @@ func (c *Client) status(ctx context.Context, directory string) (checkoutStatus, 
 	return parseStatus(output), nil
 }
 
-// List returns up to 100 open pull requests, most recently created first.
+// List returns up to 100 open pull requests in the forge's default order.
 func (c *Client) List(ctx context.Context, workspace Workspace) ([]PullRequest, error) {
 	forge, err := c.forge(workspace)
 	if err != nil {
@@ -416,14 +418,14 @@ func (c *Client) Diff(ctx context.Context, workspace Workspace, pull PullRequest
 // Job reads a CI job's steps and log. A log that cannot be read yet, for
 // example while the job runs, is reported in Job.LogError.
 func (c *Client) Job(ctx context.Context, workspace Workspace, check Check) (Job, error) {
-	if check.JobID == 0 {
+	if !check.HasJob {
 		return Job{}, domain.FieldError(domain.ErrorCodeInvalidArgument, "pullrequest.job", "check", "check is not a CI job with a readable log")
 	}
 	forge, err := c.forge(workspace)
 	if err != nil {
 		return Job{}, err
 	}
-	return forge.job(ctx, workspace, check.JobID)
+	return forge.job(ctx, workspace, check)
 }
 
 // Merge merges a pull request, optionally deletes its branch, and then moves a
@@ -464,6 +466,13 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	localPushed := deleteBranches && localExists && c.pushed(ctx, dir, remote, localBranch, head, request.HeadCommit)
 
 	merged, err := forge.merge(ctx, workspace, request)
+	var unconfirmed *unconfirmedMerge
+	if errors.As(err, &unconfirmed) {
+		return MergeResult{
+			Steps:    []string{fmt.Sprintf("The forge accepted the merge of #%d, but its result could not be read back: %s", request.Number, firstLine(unconfirmed.err))},
+			Warnings: []string{"Left the branches and checkout unchanged. Refresh to see whether it merged."},
+		}, nil
+	}
 	if err != nil {
 		return MergeResult{}, err
 	}
@@ -633,14 +642,46 @@ func parseStatus(output []byte) checkoutStatus {
 
 // clean removes control characters from forge text so a pull request cannot
 // send escape sequences to the terminal.
+// Bidirectional overrides and isolates can make a line read differently
+// from how it is stored, so they are removed with the control characters.
 func clean(value string) string {
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	return strings.Map(func(r rune) rune {
+		if (r >= '\u202A' && r <= '\u202E') || (r >= '\u2066' && r <= '\u2069') {
+			return -1
+		}
 		if r == '\n' || r == '\t' || !unicode.IsControl(r) {
 			return r
 		}
 		return -1
 	}, value)
+}
+
+// cleanLine is clean for single-line fields such as titles and names, where
+// a newline or tab would break the row it is drawn in.
+func cleanLine(value string) string {
+	return strings.Join(strings.Fields(clean(value)), " ")
+}
+
+// unconfirmedMerge wraps the failure to read a pull request back after the
+// forge accepted its merge.
+type unconfirmedMerge struct{ err error }
+
+func (e *unconfirmedMerge) Error() string { return "merge not confirmed: " + e.err.Error() }
+func (e *unconfirmedMerge) Unwrap() error { return e.err }
+
+// sameOriginRedirect keeps the Gitea token on the host it was issued for.
+// Go drops Authorization on cross-host redirects but keeps it for
+// subdomains and for an https-to-http downgrade.
+func sameOriginRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	original := via[0].URL
+	if request.URL.Scheme != original.Scheme || !strings.EqualFold(request.URL.Host, original.Host) {
+		return fmt.Errorf("refusing to follow a redirect from %s to %s", original.Host, request.URL.Host)
+	}
+	return nil
 }
 
 func commandError(ctx context.Context, op, resource, action string, err error) error {

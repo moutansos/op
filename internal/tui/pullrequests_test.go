@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -12,14 +13,16 @@ import (
 )
 
 type fakePullRequests struct {
-	snapshots  []pullrequest.Snapshot
-	loadErrs   []error
-	loads      int
-	merges     []pullrequest.MergeRequest
-	result     pullrequest.MergeResult
-	mergeErr   error
-	checks     []pullrequest.Check
-	checksErr  error
+	snapshots []pullrequest.Snapshot
+	loadErrs  []error
+	loads     int
+	merges    []pullrequest.MergeRequest
+	result    pullrequest.MergeResult
+	mergeErr  error
+	checks    []pullrequest.Check
+	checksErr error
+	// checksFor answers Checks when set, by pull request number.
+	checksFor  map[int][]pullrequest.Check
 	checkLoads int
 	files      []pullrequest.DiffFile
 	diffLoads  int
@@ -42,8 +45,11 @@ func (f *fakePullRequests) Merge(_ context.Context, _ pullrequest.Workspace, req
 	return f.result, f.mergeErr
 }
 
-func (f *fakePullRequests) Checks(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.Check, error) {
+func (f *fakePullRequests) Checks(_ context.Context, _ pullrequest.Workspace, pull pullrequest.PullRequest) ([]pullrequest.Check, error) {
 	f.checkLoads++
+	if f.checksFor != nil {
+		return f.checksFor[pull.Number], f.checksErr
+	}
 	return f.checks, f.checksErr
 }
 
@@ -296,9 +302,9 @@ func TestPullRequestViewerClampsOverviewScroll(t *testing.T) {
 
 func sampleChecks() []pullrequest.Check {
 	return []pullrequest.Check{
-		{Name: "Integration", Workflow: "CI", State: pullrequest.CheckFail, JobID: 33, Description: "exit 1"},
+		{Name: "Integration", Workflow: "CI", State: pullrequest.CheckFail, HasJob: true, RunID: 1, JobID: 33, Description: "exit 1"},
 		{Name: "codecov", State: pullrequest.CheckPending, Link: "https://codecov.io/x"},
-		{Name: "Race tests", Workflow: "CI", State: pullrequest.CheckPass, JobID: 22},
+		{Name: "Race tests", Workflow: "CI", State: pullrequest.CheckPass, HasJob: true, RunID: 1, JobID: 22},
 	}
 }
 
@@ -374,17 +380,41 @@ func TestPullRequestViewerChecksErrorAndEmpty(t *testing.T) {
 func TestPullRequestViewerRefreshesRunningChecks(t *testing.T) {
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}, checks: sampleChecks()}
 	model := loadedPullRequestModel(t, service)
-	model, cmd := model.Update(prChecksTickMsg{})
-	drain(t, model, cmd)
-	if service.checkLoads != 2 {
+	clock := time.Unix(1000, 0)
+	viewer := model.(pullRequestModel)
+	viewer.refreshInterval, viewer.now = 10*time.Second, func() time.Time { return clock }
+	model = drain(t, viewer, viewer.loadChecksCmd(true))
+	loads := service.checkLoads
+
+	// What a tick does, without waiting on its timer.
+	tick := func() {
+		model = drain(t, model, model.(pullRequestModel).refreshRunningCmd())
+	}
+	tick()
+	if service.checkLoads != loads {
+		t.Fatal("refreshed before the interval passed")
+	}
+	clock = clock.Add(10 * time.Second)
+	tick()
+	if service.checkLoads != loads+1 {
 		t.Fatalf("check loads = %d, want a refresh while one is pending", service.checkLoads)
 	}
-
+	// Nothing changed, so the next refresh waits twice as long.
+	clock = clock.Add(10 * time.Second)
+	tick()
+	if service.checkLoads != loads+1 {
+		t.Fatal("unchanged checks did not back off")
+	}
+	clock = clock.Add(10 * time.Second)
+	tick()
+	if service.checkLoads != loads+2 {
+		t.Fatalf("check loads = %d after the backoff", service.checkLoads)
+	}
 	service.checks = sampleChecks()[2:]
 	model = drain(t, model, model.(pullRequestModel).loadChecksCmd(true))
-	loads := service.checkLoads
-	model, cmd = model.Update(prChecksTickMsg{})
-	drain(t, model, cmd)
+	loads = service.checkLoads
+	clock = clock.Add(time.Hour)
+	tick()
 	if service.checkLoads != loads {
 		t.Fatal("finished checks kept refreshing")
 	}
@@ -462,5 +492,85 @@ func TestMarkdownLines(t *testing.T) {
 	}
 	if strings.Contains(got, "```") || strings.Contains(got, "**") || strings.Contains(got, "#") {
 		t.Fatalf("markdown syntax leaked:\n%s", got)
+	}
+}
+
+func TestPullRequestViewerListShowsLoadedChecks(t *testing.T) {
+	snapshot := samplePullRequests(1)
+	snapshot.PullRequests[1].Checks = pullrequest.Checks{} // Gitea lists no checks
+	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}, checks: sampleChecks()}
+	model := press(t, loadedPullRequestModel(t, service), "esc")
+	if view := plain(model); !strings.Contains(view, "✗1 ●1 ✓1") {
+		t.Fatalf("list does not show loaded checks:\n%s", view)
+	}
+}
+
+func TestPullRequestViewerReloadsChecksWhenHeadMoves(t *testing.T) {
+	before := samplePullRequests(1)
+	before.PullRequests[1].HeadCommit = "old"
+	after := samplePullRequests(1)
+	after.PullRequests[1].HeadCommit = "new"
+	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{before, after}, checks: sampleChecks()}
+	model := loadedPullRequestModel(t, service)
+	if service.checkLoads != 1 {
+		t.Fatalf("check loads = %d", service.checkLoads)
+	}
+	// A result for the old head that arrives late is dropped.
+	stale := prChecksLoadedMsg{number: 9, head: "old", checks: sampleChecks()[:1]}
+	model = press(t, model, "r")
+	if service.checkLoads != 3 {
+		t.Fatalf("check loads = %d, want a forced refresh and a reload for the new head", service.checkLoads)
+	}
+	if got := model.(pullRequestModel).checks[9].head; got != "new" {
+		t.Fatalf("checks head = %q", got)
+	}
+	model, _ = model.Update(stale)
+	if got := len(model.(pullRequestModel).checks[9].checks); got != 3 {
+		t.Fatalf("stale result replaced the checks: %d", got)
+	}
+}
+
+func TestPullRequestViewerLateChecksForAnotherPullRequestKeepCursor(t *testing.T) {
+	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}, checksFor: map[int][]pullrequest.Check{9: sampleChecks()}}
+	model := press(t, loadedPullRequestModel(t, service), "2", "j", "j")
+	if model.(pullRequestModel).checkCursor != 2 {
+		t.Fatalf("cursor = %d", model.(pullRequestModel).checkCursor)
+	}
+	viewer := model.(pullRequestModel)
+	viewer.checks[12] = &prChecks{loading: true}
+	model, _ = viewer.Update(prChecksLoadedMsg{number: 12, checks: nil})
+	if model.(pullRequestModel).checkCursor != 2 {
+		t.Fatal("a result for another pull request moved the cursor")
+	}
+	// A refresh that re-sorts the checks keeps the cursor on Race tests.
+	service.checksFor[9] = []pullrequest.Check{sampleChecks()[2], sampleChecks()[0], sampleChecks()[1]}
+	model = press(t, model, "r")
+	viewer = model.(pullRequestModel)
+	if got := viewer.checks[9].checks[viewer.checkCursor].Name; got != "Race tests" {
+		t.Fatalf("cursor moved to %q", got)
+	}
+}
+
+func TestPullRequestViewerFollowsRunningJobLog(t *testing.T) {
+	service := &fakePullRequests{
+		snapshots: []pullrequest.Snapshot{samplePullRequests(1)},
+		checks:    sampleChecks(),
+		job:       pullrequest.Job{State: pullrequest.CheckPending, Log: strings.Repeat("step\n", 100)},
+	}
+	model := press(t, loadedPullRequestModel(t, service), "2", "enter")
+	viewer := model.(pullRequestModel)
+	if viewer.scroll != 100-viewer.bodyHeight() {
+		t.Fatalf("running job opened at %d, want the end", viewer.scroll)
+	}
+	service.job.Log = strings.Repeat("step\n", 150)
+	model = press(t, model, "r")
+	viewer = model.(pullRequestModel)
+	if viewer.scroll != 150-viewer.bodyHeight() {
+		t.Fatalf("refresh left the log at %d, want it to follow the end", viewer.scroll)
+	}
+	service.job = pullrequest.Job{State: pullrequest.CheckFail, Log: strings.Repeat("step\n", 120) + "panic: boom\n" + strings.Repeat("after\n", 50)}
+	model = press(t, model, "r")
+	if got := model.(pullRequestModel).scroll; got != 117 {
+		t.Fatalf("failed job at %d, want its first error", got)
 	}
 }

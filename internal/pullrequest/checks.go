@@ -2,6 +2,7 @@ package pullrequest
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -34,9 +35,18 @@ type Check struct {
 	State       CheckState
 	StartedAt   time.Time
 	CompletedAt time.Time
-	// JobID identifies the Actions job behind the check, or is 0 for an
-	// external status whose log cannot be read.
+	// HasJob reports that the check links to an Actions job on the
+	// repository's own host, whose steps and log can be read.
+	HasJob bool
+	// RunID and JobID come from the job link. Gitea before 1.26 linked the
+	// job's index within the run rather than its ID; the forge resolves it.
+	RunID int64
 	JobID int64
+}
+
+// JobKey identifies a check's job for caching.
+func (c Check) JobKey() string {
+	return strconv.FormatInt(c.RunID, 10) + "/" + strconv.FormatInt(c.JobID, 10)
 }
 
 // Duration is how long a finished check ran, or 0 when unknown.
@@ -65,12 +75,13 @@ type Job struct {
 	LogError string
 }
 
-// Summarize counts checks the way the pull request list does.
+// Summarize counts checks the way the pull request list does: cancelled
+// checks count as failed.
 func Summarize(checks []Check) Checks {
 	var summary Checks
 	for _, check := range checks {
 		switch check.State {
-		case CheckFail:
+		case CheckFail, CheckCancelled:
 			summary.Failed++
 		case CheckPending:
 			summary.Pending++
@@ -95,18 +106,26 @@ func sortChecks(checks []Check) {
 
 // jobLink matches GitHub (/actions/runs/1/job/2) and Gitea
 // (/actions/runs/1/jobs/2) job pages.
-var jobLink = regexp.MustCompile(`/actions/runs/\d+/jobs?/(\d+)(?:[/?#]|$)`)
+var jobLink = regexp.MustCompile(`/actions/runs/(\d+)/jobs?/(\d+)(?:[/?#]|$)`)
 
-func jobIDFromLink(link string) int64 {
-	match := jobLink.FindStringSubmatch(link)
+// withJobLink fills in a check's job from its link. Links to another host
+// are left alone, so a status cannot make op read a job from elsewhere.
+func withJobLink(check Check, host string) Check {
+	parsed, err := url.Parse(check.Link)
+	if err != nil || !strings.EqualFold(parsed.Hostname(), host) {
+		return check
+	}
+	match := jobLink.FindStringSubmatch(parsed.Path)
 	if match == nil {
-		return 0
+		return check
 	}
-	id, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil {
-		return 0
+	run, runErr := strconv.ParseInt(match[1], 10, 64)
+	job, jobErr := strconv.ParseInt(match[2], 10, 64)
+	if runErr != nil || jobErr != nil {
+		return check
 	}
-	return id
+	check.HasJob, check.RunID, check.JobID = true, run, job
+	return check
 }
 
 // actionsJob is the job shape shared by the GitHub and Gitea Actions APIs.
@@ -129,11 +148,11 @@ func decodeActionsJob(output []byte) (Job, error) {
 	if err := json.Unmarshal(output, &raw); err != nil {
 		return Job{}, domain.NewError(domain.ErrorCodeInternal, "pullrequest.job", "decode job", err)
 	}
-	job := Job{Name: clean(raw.Name), State: actionsState(raw.Status, raw.Conclusion)}
+	job := Job{Name: cleanLine(raw.Name), State: actionsState(raw.Status, raw.Conclusion)}
 	for _, step := range raw.Steps {
 		job.Steps = append(job.Steps, Step{
 			Number:      step.Number,
-			Name:        clean(step.Name),
+			Name:        cleanLine(step.Name),
 			State:       actionsState(step.Status, step.Conclusion),
 			StartedAt:   step.StartedAt,
 			CompletedAt: step.CompletedAt,
@@ -163,7 +182,16 @@ func actionsState(status, conclusion string) CheckState {
 }
 
 // cleanLog strips terminal escape sequences, which Actions logs use for
-// colors, and any remaining control characters.
+// colors, and any remaining control characters. A progress display redraws
+// its line after carriage returns, so only the last redraw is kept.
 func cleanLog(log []byte) string {
-	return clean(ansi.Strip(string(log)))
+	lines := strings.Split(ansi.Strip(string(log)), "\n")
+	for index, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if last := strings.LastIndex(line, "\r"); last >= 0 {
+			line = line[last+1:]
+		}
+		lines[index] = line
+	}
+	return clean(strings.Join(lines, "\n"))
 }

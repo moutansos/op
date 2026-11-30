@@ -38,7 +38,10 @@ func (g githubForge) merge(ctx context.Context, workspace Workspace, request Mer
 	}
 	// A merge queue or required checks accept the request without merging.
 	output, err := g.gh(ctx, workspace, "pr", "view", number, "--repo", ghRepo(workspace), "--json", "state", "--jq", ".state")
-	return err == nil && strings.TrimSpace(string(output)) == "MERGED", nil
+	if err != nil {
+		return false, &unconfirmedMerge{err: err}
+	}
+	return strings.TrimSpace(string(output)) == "MERGED", nil
 }
 
 const githubCheckFields = "name,state,bucket,link,workflow,description,startedAt,completedAt"
@@ -70,16 +73,15 @@ func (g githubForge) checks(ctx context.Context, workspace Workspace, pull PullR
 	}
 	checks := make([]Check, 0, len(rows))
 	for _, row := range rows {
-		checks = append(checks, Check{
-			Name:        clean(row.Name),
-			Workflow:    clean(row.Workflow),
-			Description: clean(row.Description),
-			Link:        clean(row.Link),
+		checks = append(checks, withJobLink(Check{
+			Name:        cleanLine(row.Name),
+			Workflow:    cleanLine(row.Workflow),
+			Description: cleanLine(row.Description),
+			Link:        cleanLine(row.Link),
 			State:       githubBucketState(row.Bucket),
 			StartedAt:   row.StartedAt,
 			CompletedAt: row.CompletedAt,
-			JobID:       jobIDFromLink(row.Link),
-		})
+		}, workspace.Host))
 	}
 	return checks, nil
 }
@@ -107,8 +109,8 @@ func (g githubForge) diff(ctx context.Context, workspace Workspace, pull PullReq
 	return output, nil
 }
 
-func (g githubForge) job(ctx context.Context, workspace Workspace, id int64) (Job, error) {
-	path := "repos/" + workspace.Repo + "/actions/jobs/" + strconv.FormatInt(id, 10)
+func (g githubForge) job(ctx context.Context, workspace Workspace, check Check) (Job, error) {
+	path := "repos/" + workspace.Repo + "/actions/jobs/" + strconv.FormatInt(check.JobID, 10)
 	output, err := g.gh(ctx, workspace, "api", "--hostname", workspace.Host, path)
 	if err != nil {
 		return Job{}, commandError(ctx, "pullrequest.job", path, "read job", err)
@@ -118,6 +120,11 @@ func (g githubForge) job(ctx context.Context, workspace Workspace, id int64) (Jo
 		return Job{}, err
 	}
 	logs, err := g.gh(ctx, workspace, "api", "--hostname", workspace.Host, "--allow-escape-sequences", path+"/logs")
+	if err != nil && strings.Contains(err.Error(), "unknown flag") {
+		// Older gh has no --allow-escape-sequences and prints logs as they
+		// are; cleanLog removes the escapes either way.
+		logs, err = g.gh(ctx, workspace, "api", "--hostname", workspace.Host, path+"/logs")
+	}
 	if err != nil {
 		job.LogError = "The log is not available yet: " + firstLine(err)
 		return job, nil
@@ -168,13 +175,13 @@ func parseGitHub(output []byte) ([]PullRequest, error) {
 	for _, item := range raw {
 		pulls = append(pulls, PullRequest{
 			Number:          item.Number,
-			Title:           clean(item.Title),
+			Title:           cleanLine(item.Title),
 			State:           strings.ToLower(item.State),
-			Author:          clean(item.Author.Login),
-			URL:             clean(item.URL),
+			Author:          cleanLine(item.Author.Login),
+			URL:             cleanLine(item.URL),
 			Body:            clean(item.Body),
-			HeadBranch:      clean(item.HeadRefName),
-			BaseBranch:      clean(item.BaseRefName),
+			HeadBranch:      cleanLine(item.HeadRefName),
+			BaseBranch:      cleanLine(item.BaseRefName),
 			HeadCommit:      item.HeadRefOid,
 			CrossRepository: item.IsCrossRepository,
 			Draft:           item.IsDraft,

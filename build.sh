@@ -119,11 +119,13 @@ function has_config_argument {
   return 1
 }
 
-# user_config_path mirrors Go's os.UserConfigDir on Linux.
+# user_config_path is where op looks for the user config on Linux. Go
+# rejects a relative XDG_CONFIG_HOME instead of falling back; falling back
+# here only means --config is added, which is harmless.
 function user_config_path {
   local root="${XDG_CONFIG_HOME:-}"
   if [[ "$root" != /* ]]; then
-    root="$HOME/.config"
+    root="${HOME:-}/.config"
   fi
   printf '%s/op/config.json' "$root"
 }

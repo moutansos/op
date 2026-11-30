@@ -253,11 +253,14 @@ three tabs:
   failing checks, review decision, mergeability, link, and the description with headings, lists,
   task boxes, quotes, code, and bold text styled.
 - **Checks**: every check on the head commit, failures first, with workflow, duration, and
-  description. `enter` opens an Actions job: its steps, then its log with timestamps and Actions
-  markers removed, groups shown as `▸` headings, commands as `$`, and errors highlighted. A failed
-  job opens at its first error; any other job opens at the end. Checks from outside Actions show a
-  `↗` and their link instead. While any check is still running, checks (and an open running job)
-  refresh every 10 seconds.
+  description. Cancelled checks count as failed in summaries. `enter` opens an Actions job: its
+  steps, then its log with timestamps and Actions markers removed, groups shown as `▸` headings,
+  commands as `$`, and errors highlighted. A failed job opens at its first error; any other job
+  opens at the end, and a running job's log follows its end as it grows. Checks that do not link to
+  an Actions job on the repository's own host show a `↗` and their link instead. While any check is
+  still running, checks (and an open running job) refresh after 10 seconds, waiting twice as long
+  after each refresh that changes nothing, up to two minutes. A push to the pull request reloads its
+  checks and diff.
 - **Diff**: the changes with old and new line numbers, added and removed lines tinted, and the
   current file's header kept at the top. Terminals 100 or more columns wide show a file list beside
   the diff.
@@ -266,33 +269,36 @@ The pull requests come from gh's resolved base remote (set by `gh repo set-defau
 current branch's remote, else `origin`, else the first remote. GitHub, GHE.com, and any host that
 `gh auth status --hostname` accepts go through `gh`. Every other host is treated as Gitea and called
 over its REST API (`/api/v1`) with the token of the tea login whose URL or SSH host matches, read
-from `$XDG_CONFIG_HOME/tea/config.yml`, `~/.config/tea/config.yml`, or `~/.tea/tea.yml`. Both
-forges support every tab and merge option. Gitea does not report review decisions or check
-durations, and its list shows check results only after a pull request is opened.
+from `$XDG_CONFIG_HOME/tea/config.yml`, `~/.config/tea/config.yml`, or `~/.tea/tea.yml`. When
+several logins match, tea's default login wins. op does not refresh expired OAuth tokens; running any
+`tea` command does. Both forges support every tab and merge option. Gitea does not report review
+decisions or check durations, and its list shows a pull request's check results once that pull
+request has been opened. Status links that older Gitea versions wrote with a job's index instead of
+its ID are resolved through the run's job list.
 
-| Key                                       | Action                                                          |
-| ----------------------------------------- | --------------------------------------------------------------- |
-| `up`/`down`, `j`/`k`                      | Move through a list, or scroll.                                 |
-| `enter`, `l`, `right`                     | Open the selected pull request, or the selected check's job.    |
-| `1`/`2`/`3`, `o`/`c`/`d`, `tab`/`shift+tab` | Switch between Overview, Checks, and Diff.                    |
-| `pgup`/`pgdown`, `ctrl+u`/`ctrl+d`, space | Scroll half a page.                                             |
-| `g`/`G`, `home`/`end`                     | Jump to the top or bottom.                                      |
-| `n`/`p`, `]`/`[`                          | Next or previous file in the diff, or step in a job log.        |
-| `e`/`E`                                   | Next or previous error in a job log.                            |
-| `m`                                       | Merge with a merge commit.                                      |
-| `s`                                       | Squash-merge.                                                   |
-| `M`, `S`                                  | Merge or squash-merge, then delete the branch.                  |
-| `y`                                       | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.          |
-| `r`                                       | Refresh the list and the open pull request, or the open job.    |
-| `esc`, `h`, `left`, `backspace`           | Go back: job to Checks, pull request to the list. `esc` on the list closes the viewer. |
-| `q`, `ctrl+c`                             | Close the viewer.                                               |
+| Key                                         | Action                                                                                 |
+| ------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `up`/`down`, `j`/`k`                        | Move through a list, or scroll.                                                        |
+| `enter`, `l`, `right`                       | Open the selected pull request, or the selected check's job.                           |
+| `1`/`2`/`3`, `o`/`c`/`d`, `tab`/`shift+tab` | Switch between Overview, Checks, and Diff.                                             |
+| `pgup`/`pgdown`, `ctrl+u`/`ctrl+d`, space   | Scroll half a page.                                                                    |
+| `g`/`G`, `home`/`end`                       | Jump to the top or bottom.                                                             |
+| `n`/`p`, `]`/`[`                            | Next or previous file in the diff, or step in a job log.                               |
+| `e`/`E`                                     | Next or previous error in a job log.                                                   |
+| `m`                                         | Merge with a merge commit.                                                             |
+| `s`                                         | Squash-merge.                                                                          |
+| `M`, `S`                                    | Merge or squash-merge, then delete the branch.                                         |
+| `y`                                         | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.                                 |
+| `r`                                         | Refresh the list and the open pull request, or the open job.                           |
+| `esc`, `h`, `left`, `backspace`             | Go back: job to Checks, pull request to the list. `esc` on the list closes the viewer. |
+| `q`, `ctrl+c`                               | Close the viewer.                                                                      |
 
 Every merge asks for confirmation first, and drafts must be marked ready first. Merges are pinned
 to the head commit that was shown. The checkout is read again when the merge runs, so changes
 made in another pane since the viewer opened are respected. After the forge merges the pull request:
 
 - If the forge accepted the merge without completing it (a merge queue or pending required checks),
-  nothing else happens.
+  or its result cannot be read back, nothing else happens.
 - Deleting the branch removes `refs/heads/<branch>` from the remote with `git push --delete`. A
   branch the forge has already deleted is not an error. Branches of pull requests from forks are
   never deleted.
@@ -300,7 +306,8 @@ made in another pane since the viewer opened are respected. After the forge merg
   from the remote when it is not local yet) and runs `git pull --ff-only`. If it was already on the
   base branch, it only pulls.
 - The local branch is deleted only after the switch, and only when its tip is part of the pull
-  request: an ancestor of the merged head commit. That is why `-D`, which a squash merge needs, does not drop unpushed commits.
+  request: an ancestor of the merged head commit. That is why `-D`, which a squash merge needs,
+  does not drop unpushed commits.
 - A worktree with uncommitted changes is left on its branch. Local steps that fail, for example
   because the base branch is checked out in another worktree, are shown as warnings; the merge itself
   has already succeeded.
