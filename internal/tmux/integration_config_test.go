@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,5 +53,34 @@ func integrationConfig(root, socket string) ManagerConfig {
 		Session: "code", DashboardWindow: "op", Socket: socket, StartDirectory: root,
 		DashboardCommand: "sleep 300", EditorCommand: "sleep 300", PreferredShell: "sh",
 		ShellPaneRows: 10, DefaultProfile: "integration",
+	}
+}
+
+// waitForPaneExec waits until the process of pane target has exec'd its
+// command. tmux forks the pane, then changes directory and replaces the
+// environment in the child before exec. Reading /proc before that sees the
+// server's own directory and environment.
+func waitForPaneExec(t *testing.T, raw rawTmux, target string) string {
+	t.Helper()
+	paneID, err := raw.run(context.Background(), "display-message", "-p", "-t", target, "#{pane_id}")
+	if err != nil {
+		t.Fatalf("pane id for %s: %v", target, err)
+	}
+	pid, err := raw.run(context.Background(), "display-message", "-p", "-t", target, "#{pane_pid}")
+	if err != nil {
+		t.Fatalf("pane pid for %s: %v", target, err)
+	}
+	pid = strings.TrimSpace(pid)
+	want := "TMUX_PANE=" + strings.TrimSpace(paneID)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		environ, err := os.ReadFile("/proc/" + pid + "/environ")
+		if err == nil && slices.Contains(strings.Split(string(environ), "\x00"), want) {
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pane %s (pid %s) did not exec within 5s: %v", target, pid, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

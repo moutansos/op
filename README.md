@@ -34,6 +34,8 @@ Linux/WSL runtime dependencies:
 - The command configured for the default project opener (`nvim .` by default), plus `nvim` for the
   in-project Neovim action.
 - `code` only when `actions.guiEditors` is enabled.
+- `gh` (GitHub) or `tea` (Gitea) only for the [pull request viewer](#pull-request-viewer), each
+  already logged in to its forge.
 
 Native Windows proxy dependency:
 
@@ -131,6 +133,7 @@ Commands:
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
+| `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `P`. See [Pull Request Viewer](#pull-request-viewer).    |
 | `op projects [--json]`                                                        | List discovered projects and custom entries.                                                                                                                                                |
 | `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` applies to tmux openers.                                                                                        |
 | `op clone <url> [--directory NAME] [--open] [--profile NAME]`                 | Clone an HTTPS, SSH, or SCP-style Git URL. `--profile` requires `--open`.                                                                                                                   |
@@ -156,7 +159,7 @@ managed session. Search matches project names, path names, full paths, and tags.
 then opens one action menu with two groups:
 
 - Actions that run in the current terminal and leave the managed session alone: `nvim`, `cd-here`,
-  optional `vs-code`, and configured custom commands. These come first.
+  optional `vs-code`, `pull-requests`, and configured custom commands. These come first.
 - Every configured project opener, default profile first, which opens the project in the managed
   session. A tmux opener attaches an outside shell, or switches an existing tmux client, directly to
   the project window; a GUI opener launches without changing tmux.
@@ -165,14 +168,19 @@ Each item is labeled with where it runs.
 
 When plain `op` is run inside a project window, it first resolves the `@op-project-id` window tag,
 then falls back to an exact project/window-name match. It opens an in-process fuzzy selector for
-`nvim`, `cd-here`, optional `vs-code`, `choose-another-project`, and configured custom actions.
-Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
+`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and configured
+custom actions. Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
 `esc`/`ctrl+c` cancels. The selector uses Bubble Tea/Bubbles, invokes no external `fzf`, and restores
 the terminal before starting the selected action. `choose-another-project` opens the project catalog
-and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`, and
-custom commands run against that project instead of the current window. That second menu does not
+and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`,
+`pull-requests`, and custom commands run against that project instead of the current window. That second menu does not
 offer `choose-another-project` again. `--no-target` bypasses both targeted project actions and
 random-shell project selection, returning to the managed dashboard instead.
+
+`pull-requests` opens the [pull request viewer](#pull-request-viewer) for the project in the current
+terminal, the same viewer as `op pr` and the tmux `prefix` + `P` popup. It is left out for projects
+`op` already knows are not Git repositories. For a folder whose state is unknown, the viewer itself
+reports that it is not inside a repository.
 
 Opening an existing project selects its healthy tagged window. `--new-instance` creates a suffixed
 additional window. A normal local `open` fast-forward pulls a clean Git worktree before opening it
@@ -214,11 +222,68 @@ managed session.
 
 Dashboard search openers are separate from actions available when plain `op` targets an already-open
 project. Dashboard `enter` and `a` choose how the project should open; the targeted selector keeps
-`nvim`, `cd-here`, optional `vs-code`, `choose-another-project`, and custom commands. The first three
-and custom commands act on the current project. `choose-another-project` opens the project catalog
+`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and custom
+commands. All but `choose-another-project` act on the current project. `choose-another-project` opens the project catalog
 and then that project's action menu, without offering another project switch.
 Create,
 clone, and worktree forms open their result using the configured default profile.
+
+## Pull Request Viewer
+
+`op pr` links a workspace to its pull requests. It also appears as `pull-requests` in the plain `op`
+action menu. Press `prefix` + `P` (`ctrl+b P` with tmux's default
+prefix) to open it in a popup over the focused pane. The popup starts in that pane's directory, so the
+window of a project or agent session shows that checkout's pull requests. `op` installs the binding
+on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree,
+and replaces any other `prefix` + `P` binding (for example tmux-logging's). Default tmux binds
+neither key; lowercase `p` stays `previous-window`. If `op pr` fails before it starts, the popup
+stays open to show the error.
+
+The viewer lists the repository's open pull requests. When one is open for the checked-out branch
+(matched by the branch it tracks, if any, and never a fork's same-named branch), it is marked `*` and
+opens straight away. Its details show the state, author, branches, size, checks, review decision,
+mergeability, link, and description.
+
+The pull requests come from gh's resolved base remote (set by `gh repo set-default`), else the
+current branch's remote, else `origin`, else the first remote. GitHub, GHE.com, and any host that
+`gh auth status --hostname` accepts use `gh`. Every other host is treated as Gitea and uses `tea`.
+Gitea pull requests do not report checks, reviews, head commits, or forks.
+
+| Key                                   | Action                                                        |
+| ------------------------------------- | ------------------------------------------------------------- |
+| `up`/`down`, `j`/`k`                  | Move through the list, or scroll the pull request.            |
+| `enter`, `l`, `right`                 | View the selected pull request.                               |
+| `pgup`/`pgdown`, `ctrl+u`/`ctrl+d`, space | Scroll half a page.                                       |
+| `g`/`G`, `home`/`end`                 | Jump to the top or bottom.                                    |
+| `m`                                   | Merge with a merge commit.                                    |
+| `s`                                   | Squash-merge.                                                 |
+| `M`, `S`                              | Merge or squash-merge, then delete the branch.                |
+| `y`                                   | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.        |
+| `r`                                   | Refresh.                                                      |
+| `esc`, `h`, `left`, `backspace`       | Return to the list. `esc` on the list closes the viewer.      |
+| `q`, `ctrl+c`                         | Close the viewer.                                             |
+
+Every merge asks for confirmation first, and drafts must be marked ready first. GitHub merges are
+pinned to the head commit that was shown. The checkout is read again when the merge runs, so changes
+made in another pane since the viewer opened are respected. After the forge merges the pull request:
+
+- If GitHub accepted the merge without completing it (a merge queue or pending required checks),
+  nothing else happens.
+- Deleting the branch removes `refs/heads/<branch>` from the remote with `git push --delete`. A
+  branch the forge has already deleted is not an error. Branches of pull requests from forks are
+  never deleted.
+- If the checkout was on the merged branch, it switches to the base branch (normally `main`, created
+  from the remote when it is not local yet) and runs `git pull --ff-only`. If it was already on the
+  base branch, it only pulls.
+- The local branch is deleted only after the switch, and only when its tip is part of the pull
+  request: an ancestor of the merged head commit on GitHub, or of the remote-tracking branch on
+  Gitea. That is why `-D`, which a squash merge needs, does not drop unpushed commits.
+- A worktree with uncommitted changes is left on its branch. Local steps that fail, for example
+  because the base branch is checked out in another worktree, are shown as warnings; the merge itself
+  has already succeeded.
+
+Git, `gh`, and `tea` run with terminal prompts disabled and SSH in batch mode (unless
+`GIT_SSH_COMMAND` is set), so a missing credential fails instead of hanging the popup.
 
 ## Configuration
 

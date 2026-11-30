@@ -240,11 +240,8 @@ func TestIntegrationNewPanesForwardTmuxToWindowsUnderWSL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new-window: %v", err)
 	}
-	pid, err := raw.run(context.Background(), "display-message", "-p", "-t", strings.TrimSpace(paneID), "#{pane_pid}")
-	if err != nil {
-		t.Fatalf("pane pid: %v", err)
-	}
-	environ, err := os.ReadFile("/proc/" + strings.TrimSpace(pid) + "/environ")
+	pid := waitForPaneExec(t, raw, strings.TrimSpace(paneID))
+	environ, err := os.ReadFile("/proc/" + pid + "/environ")
 	if err != nil {
 		t.Fatalf("read pane environment: %v", err)
 	}

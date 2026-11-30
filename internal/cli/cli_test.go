@@ -17,6 +17,7 @@ import (
 	"github.com/moutansos/op/internal/app"
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/pullrequest"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/tui"
 )
@@ -111,6 +112,16 @@ func (f *fakeService) AttachOrSwitchTo(_ context.Context, windowID string) error
 	return f.err
 }
 
+type fakePullRequestService string
+
+func (fakePullRequestService) Load(context.Context) (pullrequest.Snapshot, error) {
+	return pullrequest.Snapshot{Current: -1}, nil
+}
+
+func (fakePullRequestService) Merge(context.Context, pullrequest.Workspace, pullrequest.MergeRequest) (pullrequest.MergeResult, error) {
+	return pullrequest.MergeResult{}, nil
+}
+
 type testRuntime struct {
 	service                 *fakeService
 	stdin                   *strings.Reader
@@ -121,6 +132,8 @@ type testRuntime struct {
 	lookup                  map[string]string
 	tuiCalls                int
 	treeTUICalls            int
+	prTUICalls              int
+	prDirectory             string
 	tuiOptions              tui.Options
 	serverCalls             int
 	serverOptions           server.Options
@@ -208,6 +221,15 @@ func (r *testRuntime) options() Options {
 			r.tuiOptions = options
 			return nil
 		},
+		RunPullRequestTUI: func(_ context.Context, service tui.PullRequestService) error {
+			r.prTUICalls++
+			r.prDirectory = string(service.(fakePullRequestService))
+			return nil
+		},
+		NewPullRequestService: func(directory string) tui.PullRequestService {
+			return fakePullRequestService(directory)
+		},
+		Getwd: func() (string, error) { return "/repos/alpha/src", nil },
 		SelectAction: func(_ context.Context, title string, actions []tui.Action, input io.Reader, output io.Writer) (*tui.Action, error) {
 			r.selectorCalls++
 			r.selectorTitle = title
@@ -430,14 +452,14 @@ func TestRandomShellMenuListsHereActionsBeforeSessionOpeners(t *testing.T) {
 		labels = append(labels, action.Name)
 		descriptions = append(descriptions, action.Description)
 	}
-	if want := []string{"nvim", "shell", "opencode", "open-in-session:nvim", "open-in-session:vscode"}; !slices.Equal(ids, want) {
+	if want := []string{"nvim", "shell", "pull-requests", "opencode", "open-in-session:nvim", "open-in-session:vscode"}; !slices.Equal(ids, want) {
 		t.Fatalf("menu ids = %v, want %v", ids, want)
 	}
-	if want := []string{"nvim", "cd-here", "opencode", "Neovim in tmux", "VS Code"}; !slices.Equal(labels, want) {
+	if want := []string{"nvim", "cd-here", "pull-requests", "opencode", "Neovim in tmux", "VS Code"}; !slices.Equal(labels, want) {
 		t.Fatalf("menu labels = %v, want %v", labels, want)
 	}
 	here := "runs in this terminal"
-	if want := []string{here, here, here, `opens in tmux session "code"`, "opens as a separate application"}; !slices.Equal(descriptions, want) {
+	if want := []string{here, here, here, here, `opens in tmux session "code"`, "opens as a separate application"}; !slices.Equal(descriptions, want) {
 		t.Fatalf("menu descriptions = %v, want %v", descriptions, want)
 	}
 	if runtime.service.actionCalls != 0 || runtime.service.openRequest.ProjectID != "" || runtime.service.attachCalls != 0 {
@@ -513,14 +535,14 @@ func TestTargetedActionSelectorIncludesConfiguredActionsAndGatesGUIAction(t *tes
 	for index, action := range runtime.selectorActions {
 		got[index] = action.ID
 	}
-	if want := []string{"nvim", "shell", "code", "choose-another-project", "Nvim", "3"}; !slices.Equal(got, want) {
+	if want := []string{"nvim", "shell", "code", "pull-requests", "choose-another-project", "Nvim", "3"}; !slices.Equal(got, want) {
 		t.Fatalf("selector actions = %v, want %v", got, want)
 	}
 	labels := make([]string, len(runtime.selectorActions))
 	for index, action := range runtime.selectorActions {
 		labels[index] = action.Name
 	}
-	if want := []string{"nvim", "cd-here", "vs-code", "choose-another-project", "nvim", "3"}; !slices.Equal(labels, want) {
+	if want := []string{"nvim", "cd-here", "vs-code", "pull-requests", "choose-another-project", "nvim", "3"}; !slices.Equal(labels, want) {
 		t.Fatalf("selector labels = %v, want %v", labels, want)
 	}
 }
@@ -557,8 +579,51 @@ func TestChooseAnotherProjectOpensThatProjectsActionMenu(t *testing.T) {
 	if slices.Contains(secondMenu, "choose-another-project") {
 		t.Fatalf("second menu included choose-another-project: %v", secondMenu)
 	}
-	if want := []string{"nvim", "shell", "opencode"}; !slices.Equal(secondMenu, want) {
+	if want := []string{"nvim", "shell", "pull-requests", "opencode"}; !slices.Equal(secondMenu, want) {
 		t.Fatalf("second menu = %v, want %v", secondMenu, want)
+	}
+}
+
+func TestPullRequestsActionOpensViewerForProject(t *testing.T) {
+	for _, inside := range []bool{true, false} {
+		runtime := newTestRuntime()
+		project := domain.Project{ID: "p1", Name: "alpha", Path: "/repos/alpha", GitState: domain.GitStateClean}
+		if inside {
+			runtime.lookup["TMUX"] = "inside"
+			runtime.service.current = project
+			runtime.service.currentFound = true
+		} else {
+			runtime.service.projects = []domain.Project{project}
+			runtime.selectedProject = project.ID
+		}
+		runtime.selectedAction = "pull-requests"
+
+		if code := Run(context.Background(), nil, runtime.options()); code != 0 {
+			t.Fatalf("inside=%v: exit = %d, stderr = %s", inside, code, runtime.stderr.String())
+		}
+		if runtime.prTUICalls != 1 || runtime.prDirectory != "/repos/alpha" {
+			t.Fatalf("inside=%v: pr TUI calls = %d, directory = %q", inside, runtime.prTUICalls, runtime.prDirectory)
+		}
+		if runtime.service.actionCalls != 0 || runtime.service.openRequest.ProjectID != "" || runtime.service.attachCalls != 0 {
+			t.Fatalf("inside=%v: actions=%d open=%+v attach=%d", inside, runtime.service.actionCalls, runtime.service.openRequest, runtime.service.attachCalls)
+		}
+	}
+}
+
+func TestPullRequestsActionIsHiddenOutsideRepositories(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.lookup["TMUX"] = "inside"
+	runtime.service.current = domain.Project{ID: "p1", Name: "scripts", Path: "/scripts", GitState: domain.GitStateNotRepository}
+	runtime.service.currentFound = true
+	runtime.selectedAction = ""
+
+	if code := Run(context.Background(), nil, runtime.options()); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+	}
+	for _, action := range runtime.selectorActions {
+		if action.ID == "pull-requests" {
+			t.Fatalf("menu offered pull-requests for a plain folder: %+v", runtime.selectorActions)
+		}
 	}
 }
 
@@ -621,6 +686,45 @@ func TestTreeRunsFocusedTUI(t *testing.T) {
 	}
 	if runtime.appOptions.TreeCommand != "/opt/op --config /config/config.json tree" {
 		t.Fatalf("tree command = %q", runtime.appOptions.TreeCommand)
+	}
+}
+
+func TestPullRequestsOpenViewerForWorkingDirectory(t *testing.T) {
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"pr"}, runtime.options()); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.prTUICalls != 1 || runtime.prDirectory != "/repos/alpha/src" {
+		t.Fatalf("pr TUI calls = %d, directory = %q", runtime.prTUICalls, runtime.prDirectory)
+	}
+	if runtime.serviceCalls != 0 {
+		t.Fatalf("op pr constructed the tmux service %d times", runtime.serviceCalls)
+	}
+}
+
+func TestPullRequestsAcceptDirectoryFlag(t *testing.T) {
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"pr", "--directory", "/repos/beta"}, runtime.options()); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.prDirectory != "/repos/beta" {
+		t.Fatalf("directory = %q", runtime.prDirectory)
+	}
+	if code := Run(context.Background(), []string{"pr", "extra"}, runtime.options()); code != 2 {
+		t.Fatalf("positional exit code = %d, want 2", code)
+	}
+}
+
+func TestPopupCommandsCarryConfigPath(t *testing.T) {
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"tree"}, runtime.options()); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.appOptions.PullRequestCommand != "/opt/op --config /config/config.json pr" {
+		t.Fatalf("pr command = %q", runtime.appOptions.PullRequestCommand)
+	}
+	if runtime.appOptions.DashboardCommand != "/opt/op --config /config/config.json dashboard" {
+		t.Fatalf("dashboard command = %q", runtime.appOptions.DashboardCommand)
 	}
 }
 

@@ -1600,7 +1600,7 @@ func TestEnsureTreeBindingUsesPrefixTAndRestoresSpace(t *testing.T) {
 	client.bindings["prefix:Space"] = "bind-key -T prefix Space switch-client -T op"
 	manager := newManager(ManagerConfig{TreeCommand: "/opt/op tree"}, client, false)
 
-	if err := manager.ensureTreeBinding(context.Background()); err != nil {
+	if err := manager.ensurePopupBindings(context.Background()); err != nil {
 		t.Fatalf("ensure tree binding: %v", err)
 	}
 	if got := client.bindings["prefix:Space"]; !strings.Contains(got, "next-layout") {
@@ -1608,6 +1608,29 @@ func TestEnsureTreeBindingUsesPrefixTAndRestoresSpace(t *testing.T) {
 	}
 	if got := client.bindings["prefix:T"]; !strings.Contains(got, "display-popup -E -w 80% -h 80% /opt/op tree") {
 		t.Fatalf("T binding = %q", got)
+	}
+}
+
+func TestEnsurePopupBindingsInstallsPullRequestViewerOnPrefixP(t *testing.T) {
+	client := newFakeClient()
+	manager := newManager(ManagerConfig{TreeCommand: "/opt/op tree", PullRequestCommand: "/opt/op pr"}, client, false)
+
+	if err := manager.ensurePopupBindings(context.Background()); err != nil {
+		t.Fatalf("ensure popup bindings: %v", err)
+	}
+	if got := client.bindings["prefix:P"]; !strings.Contains(got, "display-popup -EE -d #{pane_current_path} -w 80% -h 80% /opt/op pr") {
+		t.Fatalf("P binding = %q", got)
+	}
+	if got := client.bindings["prefix:p"]; got != "" {
+		t.Fatalf("p binding = %q, want tmux's previous-window left alone", got)
+	}
+
+	client.bindings["prefix:P"] = "bind-key -T prefix P display-popup -E -w 80% -h 80% /old/op pr"
+	if err := manager.ensurePopupBindings(context.Background()); err != nil {
+		t.Fatalf("refresh popup bindings: %v", err)
+	}
+	if got := client.bindings["prefix:P"]; !strings.Contains(got, "pane_current_path") {
+		t.Fatalf("stale P binding was not replaced: %q", got)
 	}
 }
 

@@ -29,6 +29,10 @@ import (
 // instead of calling RunProjectAction.
 const chooseAnotherProjectID = "choose-another-project"
 
+// pullRequestsID is a selector-only action that opens the pull request viewer
+// for the project in the current terminal, like the tmux prefix+P popup.
+const pullRequestsID = "pull-requests"
+
 // openInSessionIDPrefix marks selector-only items that open the project with
 // a configured project opener in the managed session instead of running an
 // action in the current terminal.
@@ -43,6 +47,8 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 		return r.runDashboard(ctx, args[1:])
 	case "tree":
 		return r.runTree(ctx, args[1:])
+	case "pr":
+		return r.runPullRequests(ctx, args[1:])
 	case "serve":
 		return r.runServe(ctx, args[1:])
 	case "service":
@@ -175,6 +181,9 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if r.config.Actions.GUIEditors {
 		actions = append(actions, tui.Action{Name: "vs-code", ID: actionpolicy.CodeID})
 	}
+	if project.GitState != domain.GitStateNotRepository {
+		actions = append(actions, tui.Action{Name: "pull-requests", ID: pullRequestsID})
+	}
 	if allowSwitch {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
 	}
@@ -199,6 +208,9 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	}
 	if chosen.ID == chooseAnotherProjectID {
 		return r.chooseAnotherProject(ctx, service)
+	}
+	if chosen.ID == pullRequestsID {
+		return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
 	}
 	if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && includeOpeners {
 		return r.openInSession(ctx, service, project, profile)
@@ -257,6 +269,32 @@ func (r *runner) runTree(ctx context.Context, args []string) error {
 		StatsRefreshInterval: r.config.Stats.RefreshInterval.Duration,
 		SnapshotCachePath:    r.snapshotCachePath(),
 	})
+}
+
+// runPullRequests opens the pull request viewer for the checkout containing
+// --directory, or the working directory. The tmux prefix+P popup starts it in
+// the focused pane's directory.
+func (r *runner) runPullRequests(ctx context.Context, args []string) error {
+	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op pr [--directory DIR]") }
+	var directory string
+	positionals, err := parseFlags("pr", args, map[string]optionKind{"--directory": valueOption}, usage, func(set *flag.FlagSet) {
+		set.StringVar(&directory, "directory", "", "checkout directory")
+	})
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 0 {
+		return usageError("pr accepts no arguments")
+	}
+	if _, err := r.options.LookPath("git"); err != nil {
+		return domain.ResourceError(domain.ErrorCodeDependency, "cli.dependencies", "git", "git executable was not found in PATH", err)
+	}
+	if directory == "" {
+		if directory, err = r.options.Getwd(); err != nil {
+			return domain.NewError(domain.ErrorCodeInternal, "cli.pr", "read working directory", err)
+		}
+	}
+	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory))
 }
 
 func (r *runner) runDashboardTUI(ctx context.Context, service Service) error {

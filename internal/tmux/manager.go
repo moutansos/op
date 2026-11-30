@@ -36,12 +36,14 @@ type ManagerConfig struct {
 	StartDirectory   string
 	DashboardCommand string
 	TreeCommand      string
-	EditorCommand    string
-	PreferredShell   string
-	ShellPaneRows    int
-	DefaultProfile   string
-	Output           io.Writer
-	Error            io.Writer
+	// PullRequestCommand runs in the prefix+P popup from the focused pane's directory.
+	PullRequestCommand string
+	EditorCommand      string
+	PreferredShell     string
+	ShellPaneRows      int
+	DefaultProfile     string
+	Output             io.Writer
+	Error              io.Writer
 }
 
 // OpenProjectWindowRequest contains a resolved project. Callers must resolve a
@@ -107,6 +109,9 @@ func newManager(config ManagerConfig, client tmuxClient, bootstrapped bool) *Man
 	}
 	if config.TreeCommand == "" {
 		config.TreeCommand = "op tree"
+	}
+	if config.PullRequestCommand == "" {
+		config.PullRequestCommand = "op pr"
 	}
 	dashboardPaneCommand, _ := buildPersistentShellCommand(linuxPersistentShell(config.PreferredShell), config.DashboardCommand)
 	return &Manager{
@@ -198,7 +203,7 @@ func (m *Manager) EnsureMainSession(ctx context.Context) (result domain.EnsureMa
 	if err := m.forwardTmuxToWindows(ctx); err != nil {
 		return result, err
 	}
-	if err := m.ensureTreeBinding(ctx); err != nil {
+	if err := m.ensurePopupBindings(ctx); err != nil {
 		return result, err
 	}
 
@@ -1106,7 +1111,7 @@ func (m *Manager) enableFocusEvents(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) ensureTreeBinding(ctx context.Context) error {
+func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 	// Restore tmux's default Space behavior if an earlier op version replaced it.
 	current, exists, err := m.client.KeyBinding(ctx, "prefix", "Space")
 	if err != nil {
@@ -1124,21 +1129,22 @@ func (m *Manager) ensureTreeBinding(ctx context.Context) error {
 		contains   []string
 	}{
 		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: []string{"display-popup", m.config.TreeCommand}},
+		{table: "prefix", key: "P", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: []string{"display-popup", "pane_current_path", m.config.PullRequestCommand}},
 	}
 	for _, binding := range bindings {
 		current, exists, err := m.client.KeyBinding(ctx, binding.table, binding.key)
 		if err != nil {
-			return m.failure("tmux.ensure_main_session", "read tree key binding", err)
+			return m.failure("tmux.ensure_main_session", "read popup key binding", err)
 		}
 		if exists && containsAll(current, binding.contains) {
 			continue
 		}
 		if err := m.client.BindKey(ctx, binding.table, binding.key, binding.command...); err != nil {
-			return m.failure("tmux.ensure_main_session", "install tree key binding", err)
+			return m.failure("tmux.ensure_main_session", "install popup key binding", err)
 		}
 		current, exists, err = m.client.KeyBinding(ctx, binding.table, binding.key)
 		if err != nil || !exists || !containsAll(current, binding.contains) {
-			return m.verification("tmux.ensure_main_session", "tree key binding mutation was not observable", err)
+			return m.verification("tmux.ensure_main_session", "popup key binding mutation was not observable", err)
 		}
 	}
 	return nil
