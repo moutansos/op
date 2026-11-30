@@ -66,6 +66,11 @@ The repository helper can build, test, and run the application from any working 
 ./build.sh --integration
 ```
 
+`--run` starts `op` in the directory you call it from, so commands such as `op pr` act on that
+checkout. When you pass no `--config` and have no user config, it adds `--config` for the checkout's
+`config.json`, which keeps the development fallback working. A `~/.local/bin/op` wrapper that execs
+`build.sh --quiet --run -- "$@"` therefore behaves like an installed binary.
+
 Artifacts are written to `.build_output/`. Run `./build.sh --help` for unit, race, integration,
 Windows proxy, cleanup, and argument-forwarding options. `VERSION`, `COMMIT`, and `BUILD_DATE` may
 override the metadata embedded in builds.
