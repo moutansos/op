@@ -107,6 +107,27 @@ function run_in_project {
   )
 }
 
+# has_config_argument reports whether op arguments choose a config file.
+function has_config_argument {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --) return 1 ;;
+      --config|--config=*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# user_config_path mirrors Go's os.UserConfigDir on Linux.
+function user_config_path {
+  local root="${XDG_CONFIG_HOME:-}"
+  if [[ "$root" != /* ]]; then
+    root="$HOME/.config"
+  fi
+  printf '%s/op/config.json' "$root"
+}
+
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --build) build_flag="true" ;;
@@ -194,6 +215,12 @@ if [[ "$run_flag" == "true" ]]; then
   if [[ "$linux_binary_ready" != "true" ]]; then
     build_linux || exit $?
   fi
-  run_in_project "$LINUX_BINARY" "${run_args[@]}"
+  # op runs in the caller's directory, because commands such as `op pr`
+  # act on the checkout they are run from. Without a user config, op's
+  # development fallback is ./config.json, so point it at this checkout's.
+  if ! has_config_argument "${run_args[@]}" && [[ ! -f "$(user_config_path)" && -f "$SCRIPT_ROOT/config.json" ]]; then
+    run_args=(--config "$SCRIPT_ROOT/config.json" "${run_args[@]}")
+  fi
+  "$LINUX_BINARY" "${run_args[@]}"
   exit $?
 fi

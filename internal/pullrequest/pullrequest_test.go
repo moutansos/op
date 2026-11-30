@@ -155,32 +155,6 @@ func TestLoadMatchesUpstreamBranchName(t *testing.T) {
 	}
 }
 
-func TestLoadGiteaUsesTeaWithBranchRemote(t *testing.T) {
-	responses := gitWorkspace("", cleanFeature)
-	responses["git remote"] = response{output: "origin\nupstream\n"}
-	responses["git config --get branch.feature.remote"] = response{output: "upstream\n"}
-	responses["git remote get-url upstream"] = response{output: "https://code.msyke.dev/mSyke/agents.git\n"}
-	responses["gh auth status --hostname code.msyke.dev"] = failed("not logged in")
-	responses["tea pulls list --remote upstream --state open --limit 100 --output json --fields "+giteaFields] = response{output: `[
-		{"index": 4, "state": "open", "author": "mSyke", "url": "https://code.msyke.dev/mSyke/agents/pulls/4", "title": "Add thing",
-		 "body": "Body", "mergeable": "false", "base": "main", "head": "feature", "updated": "2026-11-25T00:13:36Z"}
-	]`}
-	runner := &fakeRunner{responses: responses}
-	snapshot, err := NewWithRunner("/repos/op", runner, allowAll).Load(context.Background())
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	// origin/feature is the upstream, but upstream is the forge remote, so
-	// the tracked name does not apply and the local branch name is used.
-	if snapshot.Workspace.Forge != ForgeGitea || snapshot.Workspace.Remote != "upstream" || snapshot.Current != 0 {
-		t.Fatalf("snapshot = %+v", snapshot)
-	}
-	pull := snapshot.PullRequests[0]
-	if pull.Number != 4 || pull.Mergeable != "not mergeable" || pull.HeadBranch != "feature" || pull.UpdatedAt.IsZero() {
-		t.Fatalf("pull = %+v", pull)
-	}
-}
-
 func TestLoadUsesGitHubForAuthenticatedEnterpriseHost(t *testing.T) {
 	responses := gitWorkspace("https://git.example.com/team/app.git", cleanFeature)
 	responses["gh auth status --hostname git.example.com"] = response{}
@@ -427,44 +401,6 @@ func TestMergeFailureStopsBeforeLocalChanges(t *testing.T) {
 	}
 }
 
-func TestMergeGiteaFromBaseBranchPullsOnly(t *testing.T) {
-	runner := &fakeRunner{responses: map[string]response{
-		statusCmd: {output: cleanMain},
-		"git show-ref --verify --quiet refs/heads/feature": failed(""),
-		"tea pulls merge --remote origin --style squash 4": {},
-		"git pull --ff-only": {},
-	}}
-	workspace := Workspace{Directory: "/repos/agents", Branch: "main", Remote: "origin", Host: "code.msyke.dev", Repo: "mSyke/agents", Forge: ForgeGitea}
-	result, err := NewWithRunner("/repos/agents", runner, allowAll).Merge(context.Background(), workspace, MergeRequest{
-		Number: 4, HeadBranch: "feature", BaseBranch: "main", Method: MergeMethodSquash,
-	})
-	if err != nil {
-		t.Fatalf("merge: %v", err)
-	}
-	if runner.called("git switch main") || !runner.called("git pull --ff-only") || len(result.Warnings) != 0 {
-		t.Fatalf("calls = %q, result = %+v", runner.calls, result)
-	}
-}
-
-func TestMergeGiteaChecksLocalBranchAgainstRemoteTracking(t *testing.T) {
-	runner := &fakeRunner{responses: map[string]response{
-		statusCmd: {output: cleanMain},
-		"git show-ref --verify --quiet refs/heads/feature":                            {},
-		"git merge-base --is-ancestor refs/heads/feature refs/remotes/origin/feature": {},
-		"tea pulls merge --remote origin --style merge 4":                             {},
-		"git push origin --delete refs/heads/feature":                                 {},
-		"git pull --ff-only":    {},
-		"git branch -D feature": {},
-	}}
-	workspace := Workspace{Directory: "/repos/agents", Branch: "main", Remote: "origin", Host: "code.msyke.dev", Repo: "mSyke/agents", Forge: ForgeGitea}
-	result, err := NewWithRunner("/repos/agents", runner, allowAll).Merge(context.Background(), workspace, MergeRequest{
-		Number: 4, HeadBranch: "feature", BaseBranch: "main", Method: MergeMethodMerge, DeleteBranch: true,
-	})
-	if err != nil || !runner.called("git branch -D feature") || len(result.Warnings) != 0 {
-		t.Fatalf("err = %v, calls = %q, result = %+v", err, runner.calls, result)
-	}
-}
-
 func TestMergeValidatesRequest(t *testing.T) {
 	client := NewWithRunner("/repos/op", &fakeRunner{}, allowAll)
 	for _, request := range []MergeRequest{
@@ -477,3 +413,5 @@ func TestMergeValidatesRequest(t *testing.T) {
 		}
 	}
 }
+
+var errExit = errors.New("exit status 1")

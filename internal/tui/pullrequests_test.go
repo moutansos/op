@@ -7,16 +7,24 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/moutansos/op/internal/pullrequest"
 )
 
 type fakePullRequests struct {
-	snapshots []pullrequest.Snapshot
-	loadErrs  []error
-	loads     int
-	merges    []pullrequest.MergeRequest
-	result    pullrequest.MergeResult
-	mergeErr  error
+	snapshots  []pullrequest.Snapshot
+	loadErrs   []error
+	loads      int
+	merges     []pullrequest.MergeRequest
+	result     pullrequest.MergeResult
+	mergeErr   error
+	checks     []pullrequest.Check
+	checksErr  error
+	checkLoads int
+	files      []pullrequest.DiffFile
+	diffLoads  int
+	job        pullrequest.Job
+	jobLoads   []int64
 }
 
 func (f *fakePullRequests) Load(context.Context) (pullrequest.Snapshot, error) {
@@ -34,60 +42,104 @@ func (f *fakePullRequests) Merge(_ context.Context, _ pullrequest.Workspace, req
 	return f.result, f.mergeErr
 }
 
+func (f *fakePullRequests) Checks(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.Check, error) {
+	f.checkLoads++
+	return f.checks, f.checksErr
+}
+
+func (f *fakePullRequests) Diff(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.DiffFile, error) {
+	f.diffLoads++
+	return f.files, nil
+}
+
+func (f *fakePullRequests) Job(_ context.Context, _ pullrequest.Workspace, check pullrequest.Check) (pullrequest.Job, error) {
+	f.jobLoads = append(f.jobLoads, check.JobID)
+	return f.job, nil
+}
+
 func samplePullRequests(current int) pullrequest.Snapshot {
 	return pullrequest.Snapshot{
 		Workspace: pullrequest.Workspace{Branch: "feature", Repo: "moutansos/op"},
 		PullRequests: []pullrequest.PullRequest{
 			{Number: 12, Title: "Other change", HeadBranch: "other", BaseBranch: "main", State: "open"},
-			{Number: 9, Title: "PR viewer", HeadBranch: "feature", BaseBranch: "main", State: "open", Body: "Adds the viewer.",
+			{Number: 9, Title: "PR viewer", HeadBranch: "feature", BaseBranch: "main", State: "open",
+				Body:   "## Summary\n- Adds the `viewer`.\n- [x] tested",
 				Checks: pullrequest.Checks{Passed: 3, Failed: 1}},
 		},
 		Current: current,
 	}
 }
 
-// drive runs a command and feeds its message back into the model.
-func drive(t *testing.T, model tea.Model, cmd tea.Cmd) tea.Model {
+// drain executes a command, including batches, feeding every message back.
+// Ticks are skipped so tests never wait on timers.
+func drain(t *testing.T, model tea.Model, cmd tea.Cmd) tea.Model {
 	t.Helper()
 	if cmd == nil {
 		return model
 	}
-	model, _ = model.Update(cmd())
+	switch msg := cmd().(type) {
+	case nil, prChecksTickMsg:
+		return model
+	case tea.BatchMsg:
+		for _, inner := range msg {
+			model = drain(t, model, inner)
+		}
+		return model
+	default:
+		var next tea.Cmd
+		model, next = model.Update(msg)
+		return drain(t, model, next)
+	}
+}
+
+func press(t *testing.T, model tea.Model, keys ...string) tea.Model {
+	t.Helper()
+	for _, key := range keys {
+		var msg tea.KeyMsg
+		switch key {
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "tab":
+			msg = tea.KeyMsg{Type: tea.KeyTab}
+		default:
+			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+		}
+		var cmd tea.Cmd
+		model, cmd = model.Update(msg)
+		model = drain(t, model, cmd)
+	}
 	return model
 }
 
-func press(model tea.Model, key string) (tea.Model, tea.Cmd) {
-	var msg tea.KeyMsg
-	switch key {
-	case "enter":
-		msg = tea.KeyMsg{Type: tea.KeyEnter}
-	case "esc":
-		msg = tea.KeyMsg{Type: tea.KeyEsc}
-	default:
-		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
-	}
-	return model.Update(msg)
-}
+func plain(model tea.Model) string { return ansi.Strip(model.View()) }
 
 func loadedPullRequestModel(t *testing.T, service *fakePullRequests) tea.Model {
 	t.Helper()
 	model := newPullRequestModel(context.Background(), service)
+	model.refreshInterval = 0
 	var next tea.Model = model
-	next, _ = next.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	return drive(t, next, model.Init())
+	next, _ = next.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	return drain(t, next, model.Init())
 }
 
 func TestPullRequestViewerOpensCurrentBranchPullRequest(t *testing.T) {
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}}
 	model := loadedPullRequestModel(t, service)
-	view := model.View()
-	if !strings.Contains(view, "#9 PR viewer") || !strings.Contains(view, "Adds the viewer.") || !strings.Contains(view, "1 failed, 3 passed") {
-		t.Fatalf("detail view =\n%s", view)
+	view := plain(model)
+	for _, want := range []string{"#9 PR viewer", "OPEN", "feature → main", "1 Overview", "Summary", "• Adds the viewer.", "✓ tested", "1 failed, 3 passed"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("detail view is missing %q:\n%s", want, view)
+		}
+	}
+	if service.checkLoads != 1 {
+		t.Fatalf("checks loads = %d, want the current PR's checks loaded on open", service.checkLoads)
 	}
 
-	model, _ = press(model, "esc")
-	view = model.View()
-	if !strings.Contains(view, "#12") || !strings.Contains(view, "* #9") {
+	model = press(t, model, "esc")
+	view = plain(model)
+	if !strings.Contains(view, "#12") || !strings.Contains(view, "● #9") {
 		t.Fatalf("list view =\n%s", view)
 	}
 }
@@ -95,13 +147,12 @@ func TestPullRequestViewerOpensCurrentBranchPullRequest(t *testing.T) {
 func TestPullRequestViewerListsWhenBranchHasNoPullRequest(t *testing.T) {
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(-1)}}
 	model := loadedPullRequestModel(t, service)
-	view := model.View()
-	if !strings.Contains(view, "No open pull request for feature.") || strings.Contains(view, "Adds the viewer.") {
+	view := plain(model)
+	if !strings.Contains(view, "No open pull request for feature.") || strings.Contains(view, "Summary") {
 		t.Fatalf("list view =\n%s", view)
 	}
-	model, _ = press(model, "j")
-	model, _ = press(model, "enter")
-	if view := model.View(); !strings.Contains(view, "Adds the viewer.") {
+	model = press(t, model, "j", "enter")
+	if view := plain(model); !strings.Contains(view, "Adds the viewer.") {
 		t.Fatalf("enter did not open the selected pull request:\n%s", view)
 	}
 }
@@ -116,28 +167,26 @@ func TestPullRequestViewerConfirmsBeforeMerging(t *testing.T) {
 	}
 	model := loadedPullRequestModel(t, service)
 
-	model, _ = press(model, "S")
-	view := model.View()
-	if !strings.Contains(view, "Squash-merge #9 into main and delete feature? Then switch to main and pull. [y/N]") {
+	model = press(t, model, "S")
+	if view := plain(model); !strings.Contains(view, "Squash-merge #9 into main and delete feature? Then switch to main and pull. [y/N]") {
 		t.Fatalf("confirmation view =\n%s", view)
 	}
-	model, _ = press(model, "n")
-	if len(service.merges) != 0 || strings.Contains(model.View(), "[y/N]") {
+	model = press(t, model, "n")
+	if len(service.merges) != 0 || strings.Contains(plain(model), "[y/N]") {
 		t.Fatal("declining still merged or left the prompt open")
 	}
 
-	model, _ = press(model, "S")
-	model, cmd := press(model, "y")
-	if !strings.Contains(model.View(), "Merging...") {
-		t.Fatalf("merging view =\n%s", model.View())
+	model = press(t, model, "S")
+	model, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	if !strings.Contains(plain(model), "Merging…") {
+		t.Fatalf("merging view =\n%s", plain(model))
 	}
-	model, cmd = model.Update(cmd())
+	model = drain(t, model, cmd)
 	want := pullrequest.MergeRequest{Number: 9, HeadBranch: "feature", BaseBranch: "main", Method: pullrequest.MergeMethodSquash, DeleteBranch: true}
 	if len(service.merges) != 1 || service.merges[0] != want {
 		t.Fatalf("merges = %+v", service.merges)
 	}
-	model = drive(t, model, cmd)
-	view = model.View()
+	view := plain(model)
 	if !strings.Contains(view, "Squash-merged #9 into main.") || !strings.Contains(view, "Could not pull main: offline") || !strings.Contains(view, "on main") {
 		t.Fatalf("result view =\n%s", view)
 	}
@@ -149,10 +198,8 @@ func TestPullRequestViewerConfirmsBeforeMerging(t *testing.T) {
 func TestPullRequestViewerShowsMergeErrors(t *testing.T) {
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}, mergeErr: errors.New("not mergeable")}
 	model := loadedPullRequestModel(t, service)
-	model, _ = press(model, "m")
-	model, cmd := press(model, "y")
-	model = drive(t, model, cmd)
-	if view := model.View(); !strings.Contains(view, "not mergeable") || !strings.Contains(view, "#9 PR viewer") {
+	model = press(t, model, "m", "y")
+	if view := plain(model); !strings.Contains(view, "not mergeable") || !strings.Contains(view, "#9 PR viewer") {
 		t.Fatalf("error view =\n%s", view)
 	}
 	if service.loads != 1 {
@@ -162,19 +209,16 @@ func TestPullRequestViewerShowsMergeErrors(t *testing.T) {
 
 func TestPullRequestViewerIgnoresMergeKeysInList(t *testing.T) {
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(-1)}}
-	model := loadedPullRequestModel(t, service)
-	model, _ = press(model, "m")
-	if strings.Contains(model.View(), "[y/N]") {
+	model := press(t, loadedPullRequestModel(t, service), "m")
+	if strings.Contains(plain(model), "[y/N]") {
 		t.Fatal("merge prompt opened from the list")
 	}
 }
 
 func TestPullRequestViewerEnterDoesNotConfirm(t *testing.T) {
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}}
-	model := loadedPullRequestModel(t, service)
-	model, _ = press(model, "m")
-	model, cmd := press(model, "enter")
-	if cmd != nil || len(service.merges) != 0 || !strings.Contains(model.View(), "[y/N]") {
+	model := press(t, loadedPullRequestModel(t, service), "m", "enter")
+	if len(service.merges) != 0 || !strings.Contains(plain(model), "[y/N]") {
 		t.Fatal("enter confirmed a [y/N] prompt")
 	}
 }
@@ -185,12 +229,8 @@ func TestPullRequestViewerKeepsMergeResultWhenRefreshFails(t *testing.T) {
 		loadErrs:  []error{nil, errors.New("gh: network unreachable")},
 		result:    pullrequest.MergeResult{Steps: []string{"Merged #9 into main."}, Warnings: []string{"Kept local branch feature."}},
 	}
-	model := loadedPullRequestModel(t, service)
-	model, _ = press(model, "m")
-	model, cmd := press(model, "y")
-	model, cmd = model.Update(cmd())
-	model = drive(t, model, cmd)
-	view := model.View()
+	model := press(t, loadedPullRequestModel(t, service), "m", "y")
+	view := plain(model)
 	for _, want := range []string{"Merged #9 into main.", "Kept local branch feature.", "network unreachable"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view is missing %q:\n%s", want, view)
@@ -202,10 +242,9 @@ func TestPullRequestViewerDropsConfirmationWhenPullRequestDisappears(t *testing.
 	gone := samplePullRequests(-1)
 	gone.PullRequests = gone.PullRequests[:1]
 	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1), gone}}
-	model := loadedPullRequestModel(t, service)
-	model, _ = press(model, "m")
-	model = drive(t, model, model.(pullRequestModel).loadCmd())
-	if view := model.View(); strings.Contains(view, "[y/N]") || strings.Contains(view, "#0") {
+	model := press(t, loadedPullRequestModel(t, service), "m")
+	model = drain(t, model, model.(pullRequestModel).loadCmd())
+	if view := plain(model); strings.Contains(view, "[y/N]") || strings.Contains(view, "#0") {
 		t.Fatalf("stale confirmation survived the refresh:\n%s", view)
 	}
 }
@@ -213,10 +252,8 @@ func TestPullRequestViewerDropsConfirmationWhenPullRequestDisappears(t *testing.
 func TestPullRequestViewerRefusesDraftMerge(t *testing.T) {
 	snapshot := samplePullRequests(1)
 	snapshot.PullRequests[1].Draft = true
-	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}}
-	model := loadedPullRequestModel(t, service)
-	model, _ = press(model, "s")
-	if view := model.View(); strings.Contains(view, "[y/N]") || !strings.Contains(view, "draft") {
+	model := press(t, loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}}), "s")
+	if view := plain(model); strings.Contains(view, "[y/N]") || !strings.Contains(view, "draft") || !strings.Contains(view, "DRAFT") {
 		t.Fatalf("draft view =\n%s", view)
 	}
 }
@@ -224,42 +261,206 @@ func TestPullRequestViewerRefusesDraftMerge(t *testing.T) {
 func TestPullRequestViewerPromptReflectsDirtyCheckoutAndForks(t *testing.T) {
 	snapshot := samplePullRequests(1)
 	snapshot.Workspace.Dirty = true
-	model := loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}})
-	model, _ = press(model, "m")
-	if view := model.View(); !strings.Contains(view, "feature has uncommitted changes and stays checked out") {
+	model := press(t, loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}}), "m")
+	if view := plain(model); !strings.Contains(view, "feature has uncommitted changes and stays checked out") {
 		t.Fatalf("dirty prompt =\n%s", view)
 	}
 
 	snapshot = samplePullRequests(-1)
 	snapshot.PullRequests[1].CrossRepository = true
-	model = loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}})
-	model, _ = press(model, "j")
-	model, _ = press(model, "enter")
-	model, _ = press(model, "M")
-	if view := model.View(); !strings.Contains(view, "in a fork and will be kept") {
+	model = press(t, loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}}), "j", "enter", "M")
+	if view := plain(model); !strings.Contains(view, "in a fork and will be kept") || !strings.Contains(view, "FORK") {
 		t.Fatalf("fork prompt =\n%s", view)
 	}
 }
 
-func TestPullRequestViewerClampsDetailScroll(t *testing.T) {
+func TestPullRequestViewerClampsOverviewScroll(t *testing.T) {
 	snapshot := samplePullRequests(1)
 	snapshot.PullRequests[1].Body = strings.Repeat("line\n", 100)
-	model := loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}})
-	model, _ = press(model, "G")
+	model := press(t, loadedPullRequestModel(t, &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}}), "G")
 	bottom := model.(pullRequestModel).scroll
 	if bottom <= 0 {
 		t.Fatalf("scroll = %d", bottom)
 	}
-	model, _ = press(model, "j")
-	if model.(pullRequestModel).scroll != bottom {
+	if model = press(t, model, "j"); model.(pullRequestModel).scroll != bottom {
 		t.Fatal("scrolled past the end")
 	}
-	model, _ = model.Update(tea.WindowSizeMsg{Width: 100, Height: 200})
+	model, _ = model.Update(tea.WindowSizeMsg{Width: 120, Height: 300})
 	if model.(pullRequestModel).scroll != 0 {
 		t.Fatalf("scroll = %d after growing past the content", model.(pullRequestModel).scroll)
 	}
-	model, _ = press(model, "k")
-	if model.(pullRequestModel).scroll != 0 {
+	if model = press(t, model, "k"); model.(pullRequestModel).scroll != 0 {
 		t.Fatal("scrolled above the top")
+	}
+}
+
+func sampleChecks() []pullrequest.Check {
+	return []pullrequest.Check{
+		{Name: "Integration", Workflow: "CI", State: pullrequest.CheckFail, JobID: 33, Description: "exit 1"},
+		{Name: "codecov", State: pullrequest.CheckPending, Link: "https://codecov.io/x"},
+		{Name: "Race tests", Workflow: "CI", State: pullrequest.CheckPass, JobID: 22},
+	}
+}
+
+func TestPullRequestViewerChecksTabAndJobLog(t *testing.T) {
+	log := "2026-11-29T05:46:54.98Z ##[group]Run go test\n" +
+		"[command]/usr/bin/go test ./...\n" +
+		"ok   pkg/a\n" +
+		"##[endgroup]\n" +
+		"--- FAIL: TestThing (0.2s)\n" +
+		"##[error]Process completed with exit code 1.\n"
+	service := &fakePullRequests{
+		snapshots: []pullrequest.Snapshot{samplePullRequests(1)},
+		checks:    sampleChecks(),
+		job: pullrequest.Job{Name: "Integration", State: pullrequest.CheckFail, Log: log, Steps: []pullrequest.Step{
+			{Name: "Set up job", State: pullrequest.CheckPass}, {Name: "Run tests", State: pullrequest.CheckFail},
+		}},
+	}
+	model := loadedPullRequestModel(t, service)
+	if view := plain(model); !strings.Contains(view, "2 Checks ✗1 ●1 ✓1") || !strings.Contains(view, "✗ Integration") {
+		t.Fatalf("overview should summarize loaded checks:\n%s", view)
+	}
+
+	model = press(t, model, "2")
+	view := plain(model)
+	for _, want := range []string{"✗  Integration", "●  codecov", "running", "↗", "✓  Race tests", "enter log"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("checks tab is missing %q:\n%s", want, view)
+		}
+	}
+
+	model = press(t, model, "j", "enter")
+	if !strings.Contains(plain(model), "not an Actions job") || len(service.jobLoads) != 0 {
+		t.Fatalf("external check opened a log:\n%s", plain(model))
+	}
+
+	model = press(t, model, "k", "enter")
+	view = plain(model)
+	for _, want := range []string{"Checks › ✗ Integration", "✓ Set up job", "✗ Run tests", "▸ Run go test", "$ /usr/bin/go test ./...", "--- FAIL: TestThing", "✗ Process completed with exit code 1."} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("job view is missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "2026-11-29T") || strings.Contains(view, "##[") {
+		t.Fatalf("log markers were not cleaned:\n%s", view)
+	}
+	if len(service.jobLoads) != 1 || service.jobLoads[0] != 33 {
+		t.Fatalf("job loads = %v", service.jobLoads)
+	}
+
+	model = press(t, model, "esc")
+	if view := plain(model); !strings.Contains(view, "✗  Integration") || model.(pullRequestModel).screen != prDetailScreen {
+		t.Fatalf("esc did not return to the checks tab:\n%s", view)
+	}
+	model = press(t, model, "enter")
+	if len(service.jobLoads) != 1 {
+		t.Fatalf("reopening a loaded job fetched it again: %v", service.jobLoads)
+	}
+}
+
+func TestPullRequestViewerChecksErrorAndEmpty(t *testing.T) {
+	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}, checksErr: errors.New("HTTP 502")}
+	model := press(t, loadedPullRequestModel(t, service), "2")
+	if view := plain(model); !strings.Contains(view, "HTTP 502") {
+		t.Fatalf("checks error view =\n%s", view)
+	}
+	service = &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}}
+	model = press(t, loadedPullRequestModel(t, service), "2")
+	if view := plain(model); !strings.Contains(view, "No checks reported") {
+		t.Fatalf("empty checks view =\n%s", view)
+	}
+}
+
+func TestPullRequestViewerRefreshesRunningChecks(t *testing.T) {
+	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}, checks: sampleChecks()}
+	model := loadedPullRequestModel(t, service)
+	model, cmd := model.Update(prChecksTickMsg{})
+	drain(t, model, cmd)
+	if service.checkLoads != 2 {
+		t.Fatalf("check loads = %d, want a refresh while one is pending", service.checkLoads)
+	}
+
+	service.checks = sampleChecks()[2:]
+	model = drain(t, model, model.(pullRequestModel).loadChecksCmd(true))
+	loads := service.checkLoads
+	model, cmd = model.Update(prChecksTickMsg{})
+	drain(t, model, cmd)
+	if service.checkLoads != loads {
+		t.Fatal("finished checks kept refreshing")
+	}
+}
+
+func sampleDiff() []pullrequest.DiffFile {
+	return pullrequest.ParseDiff([]byte("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,3 @@ func a() {\n keep\n-old line\n+new line\n tail\n" +
+		"diff --git a/docs/b.md b/docs/b.md\nnew file mode 100644\n--- /dev/null\n+++ b/docs/b.md\n@@ -0,0 +1,2 @@\n+# Title\n+text\n"))
+}
+
+func TestPullRequestViewerDiffTab(t *testing.T) {
+	service := &fakePullRequests{snapshots: []pullrequest.Snapshot{samplePullRequests(1)}, files: sampleDiff()}
+	model := loadedPullRequestModel(t, service)
+	if service.diffLoads != 0 {
+		t.Fatal("diff loaded before its tab was opened")
+	}
+	model = press(t, model, "3")
+	view := plain(model)
+	for _, want := range []string{"Files (2)", "M a.go", "A docs/b.md", "3 Diff 2", "+3 −1 in 2 files", "⋯ func a() {", "    1    1   keep", "    2      - old line", "         2 + new line"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("diff view is missing %q:\n%s", want, view)
+		}
+	}
+
+	model = press(t, model, "n")
+	state := model.(pullRequestModel)
+	if state.scroll != state.diffs[9].starts[1] {
+		t.Fatalf("n scrolled to %d, want the second file", state.scroll)
+	}
+	model = press(t, model, "p")
+	if model.(pullRequestModel).scroll != 0 {
+		t.Fatal("p did not return to the first file")
+	}
+
+	// Narrow terminals drop the file list and keep the file header pinned.
+	model, _ = model.Update(tea.WindowSizeMsg{Width: 70, Height: 30})
+	model = press(t, model, "j")
+	view = plain(model)
+	if strings.Contains(view, "Files (2)") || !strings.Contains(view, "M  a.go  +1 −1") {
+		t.Fatalf("narrow diff view =\n%s", view)
+	}
+
+	model = press(t, model, "tab", "tab")
+	if model.(pullRequestModel).tab != prChecksTab {
+		t.Fatalf("tab = %d, want tab to cycle to Checks", model.(pullRequestModel).tab)
+	}
+	if service.diffLoads != 1 {
+		t.Fatalf("diff loads = %d", service.diffLoads)
+	}
+}
+
+func TestParseLogMarks(t *testing.T) {
+	lines, errs, groups := parseLog("::group::Run A\nx\n::endgroup::\n::add-matcher::/tmp/m.json\npanic: boom\n::group::Run B\n")
+	if len(lines) != 5 || lines[0].text != "▸ Run A" || lines[2].kind != logDim || lines[3].kind != logError || lines[4].text != "▸ Run B" {
+		t.Fatalf("lines = %+v", lines)
+	}
+	if len(errs) != 1 || errs[0] != 3 || len(groups) != 2 || groups[1] != 4 {
+		t.Fatalf("errors = %v, groups = %v", errs, groups)
+	}
+	if got := nextMarkScroll([]int{10, 40}, 0, 3, true); got != 7 {
+		t.Fatalf("next = %d", got)
+	}
+	if got := nextMarkScroll([]int{10, 40}, 37, 3, false); got != 7 {
+		t.Fatalf("previous = %d", got)
+	}
+}
+
+func TestMarkdownLines(t *testing.T) {
+	lines := markdownLines("# Title\n- item with `code` and **bold**\n- [ ] todo\n> quoted\n```\nfmt.Println()\n```", 60)
+	got := ansi.Strip(strings.Join(lines, "\n"))
+	for _, want := range []string{"Title", "• item with code and bold", "☐ todo", "▎ quoted", "│ fmt.Println()"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("markdown is missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "```") || strings.Contains(got, "**") || strings.Contains(got, "#") {
+		t.Fatalf("markdown syntax leaked:\n%s", got)
 	}
 }

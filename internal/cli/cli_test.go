@@ -122,6 +122,18 @@ func (fakePullRequestService) Merge(context.Context, pullrequest.Workspace, pull
 	return pullrequest.MergeResult{}, nil
 }
 
+func (fakePullRequestService) Checks(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.Check, error) {
+	return nil, nil
+}
+
+func (fakePullRequestService) Diff(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.DiffFile, error) {
+	return nil, nil
+}
+
+func (fakePullRequestService) Job(context.Context, pullrequest.Workspace, pullrequest.Check) (pullrequest.Job, error) {
+	return pullrequest.Job{}, nil
+}
+
 type testRuntime struct {
 	service                 *fakeService
 	stdin                   *strings.Reader

@@ -3,12 +3,9 @@ package tui
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/moutansos/op/internal/pullrequest"
 )
 
@@ -16,6 +13,9 @@ import (
 type PullRequestService interface {
 	Load(context.Context) (pullrequest.Snapshot, error)
 	Merge(context.Context, pullrequest.Workspace, pullrequest.MergeRequest) (pullrequest.MergeResult, error)
+	Checks(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.Check, error)
+	Diff(context.Context, pullrequest.Workspace, pullrequest.PullRequest) ([]pullrequest.DiffFile, error)
+	Job(context.Context, pullrequest.Workspace, pullrequest.Check) (pullrequest.Job, error)
 }
 
 type pullRequestAction struct {
@@ -32,6 +32,53 @@ var pullRequestActions = []pullRequestAction{
 	{key: "S", label: "Squash-merge", method: pullrequest.MergeMethodSquash, deleteBranch: true},
 }
 
+type prScreen int
+
+const (
+	prListScreen prScreen = iota
+	prDetailScreen
+	prJobScreen
+)
+
+type prTab int
+
+const (
+	prOverviewTab prTab = iota
+	prChecksTab
+	prDiffTab
+)
+
+var prTabNames = []string{"Overview", "Checks", "Diff"}
+
+// defaultChecksRefresh re-reads checks while any are still running.
+const defaultChecksRefresh = 10 * time.Second
+
+type prChecks struct {
+	checks  []pullrequest.Check
+	err     error
+	loading bool
+	loaded  bool
+}
+
+type prDiff struct {
+	files   []pullrequest.DiffFile
+	rows    []diffRow
+	starts  []int
+	err     error
+	loading bool
+	loaded  bool
+}
+
+type prJob struct {
+	job     pullrequest.Job
+	lines   []logLine
+	errors  []int
+	groups  []int
+	err     error
+	loading bool
+	loaded  bool
+}
+
 type pullRequestsLoadedMsg struct {
 	snapshot pullrequest.Snapshot
 	err      error
@@ -42,6 +89,26 @@ type pullRequestMergedMsg struct {
 	err    error
 }
 
+type prChecksLoadedMsg struct {
+	number int
+	checks []pullrequest.Check
+	err    error
+}
+
+type prDiffLoadedMsg struct {
+	number int
+	files  []pullrequest.DiffFile
+	err    error
+}
+
+type prJobLoadedMsg struct {
+	id  int64
+	job pullrequest.Job
+	err error
+}
+
+type prChecksTickMsg struct{}
+
 type pullRequestModel struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -49,24 +116,38 @@ type pullRequestModel struct {
 	snapshot pullrequest.Snapshot
 	loaded   bool
 	loading  bool
-	// detail is the number of the pull request being viewed, or 0 for the list.
-	detail  int
-	cursor  int
-	scroll  int
-	pending *pullRequestAction
-	merging bool
-	result  *pullrequest.MergeResult
-	err     error
-	width   int
-	height  int
+	screen   prScreen
+	tab      prTab
+	// detail is the number of the pull request being viewed.
+	detail      int
+	cursor      int
+	checkCursor int
+	scroll      int
+	jobCheck    pullrequest.Check
+	checks      map[int]*prChecks
+	diffs       map[int]*prDiff
+	jobs        map[int64]*prJob
+	pending     *pullRequestAction
+	merging     bool
+	result      *pullrequest.MergeResult
+	err         error
+	width       int
+	height      int
+	// refreshInterval paces re-reading running checks; 0 disables it.
+	refreshInterval time.Duration
 }
 
 func newPullRequestModel(ctx context.Context, service PullRequestService) pullRequestModel {
 	ctx, cancel := context.WithCancel(ctx)
-	return pullRequestModel{ctx: ctx, cancel: cancel, service: service, loading: true, width: 80, height: 24}
+	return pullRequestModel{
+		ctx: ctx, cancel: cancel, service: service, loading: true, width: 80, height: 24, refreshInterval: defaultChecksRefresh,
+		checks: make(map[int]*prChecks), diffs: make(map[int]*prDiff), jobs: make(map[int64]*prJob),
+	}
 }
 
-func (m pullRequestModel) Init() tea.Cmd { return m.loadCmd() }
+func (m pullRequestModel) Init() tea.Cmd {
+	return tea.Batch(m.loadCmd(), m.checksTickCmd())
+}
 
 func (m pullRequestModel) loadCmd() tea.Cmd {
 	ctx, service := m.ctx, m.service
@@ -74,6 +155,13 @@ func (m pullRequestModel) loadCmd() tea.Cmd {
 		snapshot, err := service.Load(ctx)
 		return pullRequestsLoadedMsg{snapshot: snapshot, err: err}
 	}
+}
+
+func (m pullRequestModel) checksTickCmd() tea.Cmd {
+	if m.refreshInterval <= 0 {
+		return nil
+	}
+	return tea.Tick(m.refreshInterval, func(time.Time) tea.Msg { return prChecksTickMsg{} })
 }
 
 func (m pullRequestModel) mergeCmd(pull pullrequest.PullRequest, action pullRequestAction) tea.Cmd {
@@ -93,6 +181,68 @@ func (m pullRequestModel) mergeCmd(pull pullrequest.PullRequest, action pullRequ
 	}
 }
 
+// loadChecksCmd starts loading the viewed pull request's checks unless they
+// are already loading.
+func (m pullRequestModel) loadChecksCmd(force bool) tea.Cmd {
+	pull, ok := m.viewed()
+	if !ok {
+		return nil
+	}
+	state := m.checks[pull.Number]
+	if state == nil {
+		state = &prChecks{}
+		m.checks[pull.Number] = state
+	}
+	if state.loading || (state.loaded && !force) {
+		return nil
+	}
+	state.loading = true
+	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
+	return func() tea.Msg {
+		checks, err := service.Checks(ctx, workspace, pull)
+		return prChecksLoadedMsg{number: pull.Number, checks: checks, err: err}
+	}
+}
+
+func (m pullRequestModel) loadDiffCmd(force bool) tea.Cmd {
+	pull, ok := m.viewed()
+	if !ok {
+		return nil
+	}
+	state := m.diffs[pull.Number]
+	if state == nil {
+		state = &prDiff{}
+		m.diffs[pull.Number] = state
+	}
+	if state.loading || (state.loaded && !force) {
+		return nil
+	}
+	state.loading = true
+	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
+	return func() tea.Msg {
+		files, err := service.Diff(ctx, workspace, pull)
+		return prDiffLoadedMsg{number: pull.Number, files: files, err: err}
+	}
+}
+
+func (m pullRequestModel) loadJobCmd(force bool) tea.Cmd {
+	check := m.jobCheck
+	state := m.jobs[check.JobID]
+	if state == nil {
+		state = &prJob{}
+		m.jobs[check.JobID] = state
+	}
+	if state.loading || (state.loaded && !force) {
+		return nil
+	}
+	state.loading = true
+	ctx, service, workspace := m.ctx, m.service, m.snapshot.Workspace
+	return func() tea.Msg {
+		job, err := service.Job(ctx, workspace, check)
+		return prJobLoadedMsg{id: check.JobID, job: job, err: err}
+	}
+}
+
 func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -107,6 +257,9 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		first := !m.loaded
 		m.snapshot, m.loaded = msg.snapshot, true
 		m.applySnapshot(first)
+		if m.screen != prListScreen {
+			return m, m.loadChecksCmd(false)
+		}
 	case pullRequestMergedMsg:
 		m.merging = false
 		if msg.err != nil {
@@ -114,13 +267,69 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.result = &msg.result
-		m.detail, m.scroll = 0, 0
+		m.leaveDetail()
 		m.loading = true
 		return m, m.loadCmd()
+	case prChecksLoadedMsg:
+		state := m.checks[msg.number]
+		if state == nil {
+			return m, nil
+		}
+		// A failed refresh keeps the checks that were already shown.
+		state.loading, state.loaded, state.err = false, true, msg.err
+		if msg.err == nil {
+			state.checks = msg.checks
+		}
+		m.checkCursor = max(0, min(m.checkCursor, len(state.checks)-1))
+	case prDiffLoadedMsg:
+		state := m.diffs[msg.number]
+		if state == nil {
+			return m, nil
+		}
+		state.loading, state.loaded, state.err = false, true, msg.err
+		if msg.err == nil {
+			state.files = msg.files
+			state.rows, state.starts = buildDiffRows(msg.files)
+		}
+		m.clampScroll()
+	case prJobLoadedMsg:
+		state := m.jobs[msg.id]
+		if state == nil {
+			return m, nil
+		}
+		refresh := state.loaded
+		state.loading, state.loaded, state.err = false, true, msg.err
+		if msg.err == nil {
+			state.job = msg.job
+			state.lines, state.errors, state.groups = parseLog(msg.job.Log)
+		}
+		if m.screen == prJobScreen && m.jobCheck.JobID == msg.id && !refresh {
+			m.scroll = initialLogScroll(state, m.bodyHeight())
+		}
+		m.clampScroll()
+	case prChecksTickMsg:
+		return m, tea.Batch(m.checksTickCmd(), m.refreshRunningCmd())
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
 	return m, nil
+}
+
+// refreshRunningCmd re-reads checks and the open job while they still run.
+func (m pullRequestModel) refreshRunningCmd() tea.Cmd {
+	if m.screen == prListScreen {
+		return nil
+	}
+	var cmds []tea.Cmd
+	if state := m.checks[m.detail]; state != nil && state.loaded && pullrequest.Summarize(state.checks).Pending > 0 {
+		cmds = append(cmds, m.loadChecksCmd(true))
+	}
+	if m.screen == prJobScreen {
+		if state := m.jobs[m.jobCheck.JobID]; state != nil && state.loaded && state.job.State == pullrequest.CheckPending {
+			cmds = append(cmds, m.loadJobCmd(true))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // applySnapshot keeps the viewed pull request open across refreshes. The
@@ -129,18 +338,27 @@ func (m *pullRequestModel) applySnapshot(first bool) {
 	pulls := m.snapshot.PullRequests
 	if first && m.snapshot.Current >= 0 {
 		m.cursor = m.snapshot.Current
-		m.detail = pulls[m.cursor].Number
+		m.openDetail(pulls[m.cursor].Number)
 		return
 	}
-	if m.detail != 0 {
+	if m.screen != prListScreen {
 		if index := m.indexOf(m.detail); index >= 0 {
 			m.cursor = index
 		} else {
-			m.detail, m.scroll, m.pending = 0, 0, nil
+			m.leaveDetail()
 		}
 	}
 	m.cursor = max(0, min(m.cursor, len(pulls)-1))
 	m.clampScroll()
+}
+
+func (m *pullRequestModel) openDetail(number int) {
+	m.screen, m.tab, m.detail = prDetailScreen, prOverviewTab, number
+	m.scroll, m.checkCursor = 0, 0
+}
+
+func (m *pullRequestModel) leaveDetail() {
+	m.screen, m.detail, m.scroll, m.pending = prListScreen, 0, 0, nil
 }
 
 func (m pullRequestModel) indexOf(number int) int {
@@ -184,330 +402,239 @@ func (m pullRequestModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-
-	switch key {
-	case "q":
+	if key == "q" {
 		m.cancel()
 		return m, tea.Quit
+	}
+	switch m.screen {
+	case prListScreen:
+		return m.handleListKey(key)
+	case prJobScreen:
+		return m.handleJobKey(key)
+	default:
+		return m.handleDetailKey(key)
+	}
+}
+
+func (m pullRequestModel) handleListKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
 	case "esc":
-		if m.detail == 0 {
-			m.cancel()
-			return m, tea.Quit
+		m.cancel()
+		return m, tea.Quit
+	case "r":
+		return m.refresh()
+	case "up", "k":
+		m.cursor = max(0, m.cursor-1)
+	case "down", "j":
+		m.cursor = max(0, min(len(m.snapshot.PullRequests)-1, m.cursor+1))
+	case "home", "g":
+		m.cursor = 0
+	case "end", "G":
+		m.cursor = max(0, len(m.snapshot.PullRequests)-1)
+	case "enter", "l", "right":
+		if m.cursor < len(m.snapshot.PullRequests) {
+			m.openDetail(m.snapshot.PullRequests[m.cursor].Number)
+			m.result = nil
+			return m, m.loadChecksCmd(false)
 		}
-		m.detail, m.scroll = 0, 0
+	}
+	return m, nil
+}
+
+func (m pullRequestModel) refresh() (tea.Model, tea.Cmd) {
+	if m.loading {
+		return m, nil
+	}
+	m.loading, m.err = true, nil
+	cmds := []tea.Cmd{m.loadCmd()}
+	if m.screen != prListScreen {
+		cmds = append(cmds, m.loadChecksCmd(true))
+		if m.tab == prDiffTab {
+			cmds = append(cmds, m.loadDiffCmd(true))
+		}
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func (m pullRequestModel) switchTab(tab prTab) (tea.Model, tea.Cmd) {
+	if m.tab == tab {
+		return m, nil
+	}
+	m.tab, m.scroll = tab, 0
+	switch tab {
+	case prDiffTab:
+		return m, m.loadDiffCmd(false)
+	case prChecksTab:
+		return m, m.loadChecksCmd(false)
+	}
+	return m, nil
+}
+
+func (m pullRequestModel) handleDetailKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc", "backspace", "h", "left":
+		m.leaveDetail()
 		return m, nil
 	case "r":
-		if !m.loading {
-			m.loading, m.err = true, nil
-			return m, m.loadCmd()
+		return m.refresh()
+	case "1", "o":
+		return m.switchTab(prOverviewTab)
+	case "2", "c":
+		return m.switchTab(prChecksTab)
+	case "3", "d":
+		return m.switchTab(prDiffTab)
+	case "tab":
+		return m.switchTab((m.tab + 1) % 3)
+	case "shift+tab":
+		return m.switchTab((m.tab + 2) % 3)
+	}
+	for index := range pullRequestActions {
+		if pullRequestActions[index].key != key {
+			continue
 		}
+		if pull, ok := m.viewed(); ok && pull.Draft {
+			m.result, m.err = nil, fmt.Errorf("#%d is a draft; mark it ready for review first", pull.Number)
+			return m, nil
+		}
+		action := pullRequestActions[index]
+		m.pending, m.result, m.err = &action, nil, nil
 		return m, nil
 	}
+	if m.tab == prChecksTab {
+		return m.handleChecksKey(key)
+	}
+	m.scrollKey(key)
+	if m.tab == prDiffTab {
+		m.diffFileKey(key)
+	}
+	m.clampScroll()
+	return m, nil
+}
 
-	if m.detail == 0 {
-		switch key {
-		case "up", "k":
-			m.cursor = max(0, m.cursor-1)
-		case "down", "j":
-			m.cursor = max(0, min(len(m.snapshot.PullRequests)-1, m.cursor+1))
-		case "enter", "l", "right":
-			if m.cursor < len(m.snapshot.PullRequests) {
-				m.detail, m.scroll = m.snapshot.PullRequests[m.cursor].Number, 0
-				m.result = nil
-			}
-		}
+func (m pullRequestModel) handleChecksKey(key string) (tea.Model, tea.Cmd) {
+	state := m.checks[m.detail]
+	if state == nil {
 		return m, nil
 	}
+	switch key {
+	case "up", "k":
+		m.checkCursor = max(0, m.checkCursor-1)
+	case "down", "j":
+		m.checkCursor = max(0, min(len(state.checks)-1, m.checkCursor+1))
+	case "home", "g":
+		m.checkCursor = 0
+	case "end", "G":
+		m.checkCursor = max(0, len(state.checks)-1)
+	case "enter", "l", "right":
+		if m.checkCursor >= len(state.checks) {
+			return m, nil
+		}
+		check := state.checks[m.checkCursor]
+		if check.JobID == 0 {
+			m.result = nil
+			m.err = fmt.Errorf("%s is not an Actions job, so its log cannot be shown here; see %s", check.Name, check.Link)
+			return m, nil
+		}
+		m.screen, m.jobCheck, m.scroll, m.err = prJobScreen, check, 0, nil
+		if state := m.jobs[check.JobID]; state != nil && state.loaded {
+			m.scroll = initialLogScroll(state, m.bodyHeight())
+		}
+		return m, m.loadJobCmd(false)
+	}
+	return m, nil
+}
 
+func (m pullRequestModel) handleJobKey(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc", "backspace", "h", "left":
+		m.screen, m.scroll = prDetailScreen, 0
+		return m, nil
+	case "r":
+		return m, m.loadJobCmd(true)
+	case "e", "E":
+		if state := m.jobs[m.jobCheck.JobID]; state != nil {
+			m.scroll = nextMarkScroll(state.errors, m.scroll, 3, key == "e")
+		}
+	case "n", "p", "]", "[":
+		if state := m.jobs[m.jobCheck.JobID]; state != nil {
+			m.scroll = nextMarkScroll(state.groups, m.scroll, 0, key == "n" || key == "]")
+		}
+	default:
+		m.scrollKey(key)
+	}
+	m.clampScroll()
+	return m, nil
+}
+
+func (m *pullRequestModel) scrollKey(key string) {
+	page := max(1, m.bodyHeight()/2)
 	switch key {
 	case "up", "k":
 		m.scroll--
 	case "down", "j":
 		m.scroll++
 	case "pgup", "ctrl+u":
-		m.scroll -= max(1, m.bodyHeight()/2)
+		m.scroll -= page
 	case "pgdown", "ctrl+d", " ":
-		m.scroll += max(1, m.bodyHeight()/2)
+		m.scroll += page
 	case "g", "home":
 		m.scroll = 0
 	case "G", "end":
-		m.scroll = len(m.detailLines())
-	case "backspace", "h", "left":
-		m.detail, m.scroll = 0, 0
-		return m, nil
-	default:
-		for index := range pullRequestActions {
-			if pullRequestActions[index].key == key {
-				if pull, ok := m.viewed(); ok && pull.Draft {
-					m.result, m.err = nil, fmt.Errorf("#%d is a draft; mark it ready for review first", pull.Number)
-					return m, nil
-				}
-				action := pullRequestActions[index]
-				m.pending, m.result, m.err = &action, nil, nil
-				return m, nil
-			}
+		m.scroll = m.contentLength()
+	}
+}
+
+func (m *pullRequestModel) diffFileKey(key string) {
+	state := m.diffs[m.detail]
+	if state == nil || len(state.starts) == 0 {
+		return
+	}
+	current := currentDiffFile(state.starts, m.scroll)
+	switch key {
+	case "n", "]":
+		if current+1 < len(state.starts) {
+			m.scroll = state.starts[current+1]
+		}
+	case "p", "[":
+		if m.scroll > state.starts[current] {
+			m.scroll = state.starts[current]
+		} else if current > 0 {
+			m.scroll = state.starts[current-1]
 		}
 	}
-	m.clampScroll()
-	return m, nil
+}
+
+// contentLength is the number of scrollable lines on the current screen.
+func (m pullRequestModel) contentLength() int {
+	switch {
+	case m.screen == prJobScreen:
+		if state := m.jobs[m.jobCheck.JobID]; state != nil {
+			return len(state.lines)
+		}
+	case m.screen == prDetailScreen && m.tab == prDiffTab:
+		if state := m.diffs[m.detail]; state != nil {
+			return len(state.rows)
+		}
+	case m.screen == prDetailScreen && m.tab == prOverviewTab:
+		return len(m.overviewLines(m.width))
+	}
+	return 0
 }
 
 func (m *pullRequestModel) clampScroll() {
-	if m.detail == 0 {
+	if m.screen == prListScreen || (m.screen == prDetailScreen && m.tab == prChecksTab) {
 		m.scroll = 0
 		return
 	}
-	m.scroll = max(0, min(m.scroll, len(m.detailLines())-m.bodyHeight()))
-}
-
-func (m pullRequestModel) View() string {
-	width, height := max(1, m.width), max(1, m.height)
-	notice := m.noticeLines(width)
-	bodyHeight := max(1, height-2-len(notice))
-	var body []string
-	switch {
-	case !m.loaded && m.loading:
-		body = []string{dimStyle.Render("Loading pull requests...")}
-	case !m.loaded:
-		body = []string{}
-	case m.detail != 0:
-		lines := m.detailLines()
-		start := max(0, min(m.scroll, len(lines)))
-		body = lines[start:min(len(lines), start+bodyHeight)]
-	default:
-		body = m.listLines(width, bodyHeight)
-	}
-	lines := []string{m.header(width)}
-	lines = append(lines, body...)
-	for len(lines) < height-1-len(notice) {
-		lines = append(lines, "")
-	}
-	lines = append(lines, notice...)
-	lines = append(lines, dimStyle.Render(truncate(m.help(), width)))
-	if len(lines) > height {
-		lines = lines[len(lines)-height:]
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m pullRequestModel) header(width int) string {
-	title := titleStyle.Render("Pull Requests")
-	workspace := m.snapshot.Workspace
-	var details []string
-	if workspace.Repo != "" {
-		details = append(details, workspace.Repo)
-	}
-	if workspace.Branch != "" {
-		details = append(details, "on "+workspace.Branch)
-	}
-	if m.loading && m.loaded {
-		details = append(details, "refreshing...")
-	}
-	if len(details) == 0 {
-		return title
-	}
-	rest := ansi.Truncate(strings.Join(details, "  "), max(1, width-lipgloss.Width(title)-2), "…")
-	return title + "  " + dimStyle.Render(rest)
-}
-
-func (m pullRequestModel) bodyHeight() int {
-	return max(1, m.height-2-len(m.noticeLines(max(1, m.width))))
-}
-
-func (m pullRequestModel) listLines(width, height int) []string {
-	pulls := m.snapshot.PullRequests
-	if len(pulls) == 0 {
-		return []string{dimStyle.Render("No open pull requests.")}
-	}
-	var lines []string
-	if branch := m.snapshot.Workspace.Branch; branch != "" && m.snapshot.Current < 0 {
-		lines = append(lines, dimStyle.Render(truncate("No open pull request for "+branch+".", width)), "")
-	}
-	visible := max(1, height-len(lines))
-	offset := max(0, min(m.cursor-visible+1, len(pulls)-visible))
-	for index := offset; index < min(len(pulls), offset+visible); index++ {
-		pull := pulls[index]
-		marker := "  "
-		if index == m.snapshot.Current {
-			marker = "* "
-		}
-		row := fmt.Sprintf("%s#%-4d %s", marker, pull.Number, pull.Title)
-		meta := pull.HeadBranch + " → " + pull.BaseBranch
-		if pull.Draft {
-			meta += "  draft"
-		}
-		if checks := checksSummary(pull.Checks); checks != "" {
-			meta += "  " + checks
-		}
-		row = ansi.Truncate(row, max(1, width-2), "…")
-		if available := width - lipgloss.Width(row) - 4; available > 8 {
-			row += "  " + ansi.Truncate(meta, available, "…")
-		}
-		if index == m.cursor {
-			lines = append(lines, selectorSelectedStyle.Copy().Width(width).Render(row))
-			continue
-		}
-		lines = append(lines, row)
-	}
-	return lines
-}
-
-func (m pullRequestModel) detailLines() []string {
-	pull, ok := m.viewed()
-	if !ok {
-		return nil
-	}
-	width := max(1, m.width)
-	wrap := lipgloss.NewStyle().Width(width)
-	var lines []string
-	add := func(text string, style lipgloss.Style) {
-		for _, line := range strings.Split(wrap.Render(text), "\n") {
-			lines = append(lines, style.Render(line))
+	limit := m.contentLength() - m.bodyHeight()
+	if m.screen == prDetailScreen && m.tab == prDiffTab {
+		// n can always bring the last file's header to the top, even when
+		// the whole diff fits on screen.
+		if state := m.diffs[m.detail]; state != nil && len(state.starts) > 0 {
+			limit = max(limit, state.starts[len(state.starts)-1])
 		}
 	}
-	add(fmt.Sprintf("#%d %s", pull.Number, pull.Title), titleStyle)
-
-	state := pull.State
-	if pull.Draft {
-		state += " (draft)"
-	}
-	meta := []string{state}
-	if pull.Author != "" {
-		meta = append(meta, "by "+pull.Author)
-	}
-	if !pull.UpdatedAt.IsZero() {
-		meta = append(meta, "updated "+relativeTime(pull.UpdatedAt, time.Now()))
-	}
-	add(strings.Join(meta, " · "), dimStyle)
-
-	branches := pull.HeadBranch + " → " + pull.BaseBranch
-	if pull.ChangedFiles > 0 || pull.Additions > 0 || pull.Deletions > 0 {
-		branches += fmt.Sprintf("   +%d −%d in %d files", pull.Additions, pull.Deletions, pull.ChangedFiles)
-	}
-	add(branches, branchStyle)
-
-	var status []string
-	if checks := checksSummary(pull.Checks); checks != "" {
-		status = append(status, "checks "+checks)
-	}
-	if pull.ReviewDecision != "" {
-		status = append(status, "review "+pull.ReviewDecision)
-	}
-	if pull.Mergeable != "" {
-		status = append(status, "merge "+pull.Mergeable)
-	}
-	if len(status) > 0 {
-		style := lipgloss.NewStyle()
-		if pull.Checks.Failed > 0 || pull.Mergeable == "conflicts" || pull.Mergeable == "not mergeable" {
-			style = errorStyle
-		}
-		add(strings.Join(status, " · "), style)
-	}
-	if pull.URL != "" {
-		add(pull.URL, dimStyle)
-	}
-	lines = append(lines, "")
-	body := strings.TrimSpace(strings.ReplaceAll(pull.Body, "\r\n", "\n"))
-	if body == "" {
-		add("No description provided.", dimStyle)
-	} else {
-		add(body, lipgloss.NewStyle())
-	}
-	return lines
-}
-
-func (m pullRequestModel) noticeLines(width int) []string {
-	wrap := func(text string, style lipgloss.Style) []string {
-		var lines []string
-		for _, line := range strings.Split(lipgloss.NewStyle().Width(width).Render(text), "\n") {
-			lines = append(lines, style.Render(line))
-		}
-		return lines
-	}
-	switch {
-	case m.pending != nil:
-		return wrap(m.confirmPrompt(), waitingStyle)
-	case m.merging:
-		return wrap("Merging...", waitingStyle)
-	}
-	// A refresh that fails after a merge must not hide what the merge did.
-	var lines []string
-	if m.result != nil {
-		lines = wrap(strings.Join(m.result.Steps, " "), workingStyle)
-		for _, warning := range m.result.Warnings {
-			lines = append(lines, wrap(warning, waitingStyle)...)
-		}
-	}
-	if m.err != nil {
-		lines = append(lines, wrap(m.err.Error(), errorStyle)...)
-	}
-	return lines
-}
-
-func (m pullRequestModel) confirmPrompt() string {
-	pull, _ := m.viewed()
-	prompt := fmt.Sprintf("%s #%d into %s", m.pending.label, pull.Number, pull.BaseBranch)
-	if m.pending.deleteBranch {
-		prompt += " and delete " + pull.HeadBranch
-	}
-	prompt += "?"
-	workspace := m.snapshot.Workspace
-	onHead, onBase := workspace.IsHead(pull), workspace.Branch == pull.BaseBranch
-	switch {
-	case m.pending.deleteBranch && pull.CrossRepository:
-		prompt += " The branch is in a fork and will be kept."
-	case (onHead || onBase) && workspace.Dirty:
-		prompt += fmt.Sprintf(" %s has uncommitted changes and stays checked out.", workspace.Branch)
-	case onHead:
-		prompt += fmt.Sprintf(" Then switch to %s and pull.", pull.BaseBranch)
-	case onBase:
-		prompt += fmt.Sprintf(" Then pull %s.", pull.BaseBranch)
-	}
-	return prompt + " [y/N]"
-}
-
-func (m pullRequestModel) help() string {
-	switch {
-	case m.pending != nil:
-		return "y confirm  n cancel"
-	case m.merging:
-		return "ctrl+c quit (the merge may still complete)"
-	case m.detail != 0:
-		return "j/k scroll  m merge  s squash  M/S and delete branch  esc back  r refresh  q close"
-	default:
-		return "j/k move  enter view  r refresh  q close"
-	}
-}
-
-func checksSummary(checks pullrequest.Checks) string {
-	if checks.Total() == 0 {
-		return ""
-	}
-	var parts []string
-	if checks.Failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d failed", checks.Failed))
-	}
-	if checks.Pending > 0 {
-		parts = append(parts, fmt.Sprintf("%d pending", checks.Pending))
-	}
-	if checks.Passed > 0 {
-		parts = append(parts, fmt.Sprintf("%d passed", checks.Passed))
-	}
-	return strings.Join(parts, ", ")
-}
-
-func relativeTime(then, now time.Time) string {
-	elapsed := now.Sub(then)
-	switch {
-	case elapsed < time.Minute:
-		return "just now"
-	case elapsed < time.Hour:
-		return fmt.Sprintf("%dm ago", int(elapsed/time.Minute))
-	case elapsed < 48*time.Hour:
-		return fmt.Sprintf("%dh ago", int(elapsed/time.Hour))
-	default:
-		return fmt.Sprintf("%dd ago", int(elapsed/(24*time.Hour)))
-	}
+	m.scroll = max(0, min(m.scroll, limit))
 }
 
 // RunPullRequests starts the pull request viewer used by the tmux popup.
