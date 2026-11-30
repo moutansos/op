@@ -2,10 +2,13 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/moutansos/op/internal/desktop"
 	"github.com/moutansos/op/internal/pullrequest"
 )
 
@@ -122,6 +125,12 @@ type prJobLoadedMsg struct {
 
 type prChecksTickMsg struct{}
 
+// prLinkMsg reports opening or copying a pull request's link.
+type prLinkMsg struct {
+	notice string
+	err    error
+}
+
 type pullRequestModel struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -143,12 +152,15 @@ type pullRequestModel struct {
 	pending     *pullRequestAction
 	merging     bool
 	result      *pullrequest.MergeResult
+	notice      string
 	err         error
 	width       int
 	height      int
 	// refreshInterval paces re-reading running checks; 0 disables it.
 	refreshInterval time.Duration
 	now             func() time.Time
+	openURL         func(string) error
+	copyText        func(string) (string, error)
 }
 
 func newPullRequestModel(ctx context.Context, service PullRequestService) pullRequestModel {
@@ -156,7 +168,75 @@ func newPullRequestModel(ctx context.Context, service PullRequestService) pullRe
 	return pullRequestModel{
 		ctx: ctx, cancel: cancel, service: service, loading: true, width: 80, height: 24, refreshInterval: defaultChecksRefresh, now: time.Now,
 		checks: make(map[int]*prChecks), diffs: make(map[int]*prDiff), jobs: make(map[string]*prJob),
+		openURL: desktop.OpenURL, copyText: desktop.CopyText,
 	}
+}
+
+func (m pullRequestModel) ref(number int) string {
+	return m.snapshot.Workspace.Ref(number)
+}
+
+func (m pullRequestModel) openLinkCmd(pull pullrequest.PullRequest) tea.Cmd {
+	open, ref, link := m.openURL, m.ref(pull.Number), pull.URL
+	return func() tea.Msg {
+		if err := open(link); err != nil {
+			return prLinkMsg{err: err}
+		}
+		return prLinkMsg{notice: fmt.Sprintf("Opened %s in the browser.", ref)}
+	}
+}
+
+func (m pullRequestModel) copyLinkCmd(pull pullrequest.PullRequest) tea.Cmd {
+	copyText, link := m.copyText, pull.URL
+	return func() tea.Msg {
+		where, err := copyText(link)
+		if err != nil {
+			return prLinkMsg{err: err}
+		}
+		return prLinkMsg{notice: fmt.Sprintf("Copied %s to %s.", link, where)}
+	}
+}
+
+// focused is the pull request the link keys act on: the open one, or the
+// one selected in the list.
+func (m pullRequestModel) focused() (pullrequest.PullRequest, bool) {
+	if m.screen != prListScreen {
+		return m.viewed()
+	}
+	if m.loaded && m.cursor < len(m.snapshot.PullRequests) {
+		return m.snapshot.PullRequests[m.cursor], true
+	}
+	return pullrequest.PullRequest{}, false
+}
+
+// mergeBlocker explains why a pull request must not be merged from here, or
+// returns "". Forges with required checks are refused until those checks
+// are loaded for the shown head commit and all pass; the forge checks them
+// again before it merges.
+func (m pullRequestModel) mergeBlocker(pull pullrequest.PullRequest) string {
+	ref := m.ref(pull.Number)
+	if pull.Draft {
+		return fmt.Sprintf("%s is a draft; mark it ready for review first", ref)
+	}
+	if !pull.RequiredChecks {
+		return ""
+	}
+	state := m.checks[pull.Number]
+	switch {
+	case state == nil || state.head != pull.HeadCommit || !state.loaded:
+		return fmt.Sprintf("The required checks of %s are still loading; try again once they are shown", ref)
+	case state.err != nil:
+		return fmt.Sprintf("Could not read the required checks of %s, so it can't be completed from here: %v", ref, state.err)
+	}
+	blocking := pullrequest.Blocking(state.checks)
+	if len(blocking) == 0 {
+		return ""
+	}
+	reasons := make([]string, 0, len(blocking))
+	for _, check := range blocking {
+		reasons = append(reasons, check.Blocker())
+	}
+	return fmt.Sprintf("%s can't be completed yet: %s", ref, strings.Join(reasons, "; "))
 }
 
 func (m pullRequestModel) Init() tea.Cmd {
@@ -366,6 +446,8 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampScroll()
 	case prChecksTickMsg:
 		return m, tea.Batch(m.checksTickCmd(), m.refreshRunningCmd())
+	case prLinkMsg:
+		m.notice, m.err = msg.notice, msg.err
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	}
@@ -443,6 +525,7 @@ func (m pullRequestModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.merging {
 		return m, nil
 	}
+	m.notice = ""
 	if m.pending != nil {
 		switch key {
 		case "y", "Y":
@@ -450,6 +533,11 @@ func (m pullRequestModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			action := *m.pending
 			m.pending = nil
 			if !ok {
+				return m, nil
+			}
+			// Checks may have refreshed while the prompt was open.
+			if reason := m.mergeBlocker(pull); reason != "" {
+				m.result, m.err = nil, errors.New(reason)
 				return m, nil
 			}
 			m.merging, m.err, m.result = true, nil, nil
@@ -462,6 +550,17 @@ func (m pullRequestModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "q" {
 		m.cancel()
 		return m, tea.Quit
+	}
+	if key == "w" || key == "y" {
+		pull, ok := m.focused()
+		if !ok || pull.URL == "" {
+			return m, nil
+		}
+		m.result, m.err = nil, nil
+		if key == "w" {
+			return m, m.openLinkCmd(pull)
+		}
+		return m, m.copyLinkCmd(pull)
 	}
 	switch m.screen {
 	case prListScreen:
@@ -549,8 +648,12 @@ func (m pullRequestModel) handleDetailKey(key string) (tea.Model, tea.Cmd) {
 		if pullRequestActions[index].key != key {
 			continue
 		}
-		if pull, ok := m.viewed(); ok && pull.Draft {
-			m.result, m.err = nil, fmt.Errorf("#%d is a draft; mark it ready for review first", pull.Number)
+		pull, ok := m.viewed()
+		if !ok {
+			return m, nil
+		}
+		if reason := m.mergeBlocker(pull); reason != "" {
+			m.result, m.err = nil, errors.New(reason)
 			return m, nil
 		}
 		action := pullRequestActions[index]
@@ -588,8 +691,15 @@ func (m pullRequestModel) handleChecksKey(key string) (tea.Model, tea.Cmd) {
 		}
 		check := state.checks[m.checkCursor]
 		if !check.HasJob {
+			kind := "an Actions job"
+			if m.snapshot.Workspace.Forge == pullrequest.ForgeAzureDevOps {
+				kind = "a pipeline build"
+			}
 			m.result = nil
-			m.err = fmt.Errorf("%s is not an Actions job, so its log cannot be shown here; see %s", check.Name, check.Link)
+			m.err = fmt.Errorf("%s is not %s, so its log cannot be shown here; see %s", check.Name, kind, check.Link)
+			if check.Link == "" {
+				m.err = fmt.Errorf("%s has no log to show", check.Name)
+			}
 			return m, nil
 		}
 		m.screen, m.jobCheck, m.scroll, m.err = prJobScreen, check, 0, nil

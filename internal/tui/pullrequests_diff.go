@@ -247,15 +247,20 @@ func parseLog(log string) (lines []logLine, errors, groups []int) {
 		text := expandTabs(logTimestamp.ReplaceAllString(raw, ""))
 		line := logLine{text: text}
 		switch {
-		case strings.HasPrefix(text, "##[endgroup]"), strings.HasPrefix(text, "::endgroup::"):
+		case strings.HasPrefix(text, "##[endgroup]"), strings.HasPrefix(text, "::endgroup::"), strings.HasPrefix(text, "##[section]Finishing: "):
 			continue
 		case strings.HasPrefix(text, "##[group]"), strings.HasPrefix(text, "::group::"):
 			line = logLine{kind: logGroup, text: "▸ " + strings.TrimPrefix(strings.TrimPrefix(text, "##[group]"), "::group::")}
+		case strings.HasPrefix(text, "##[section]Starting: "):
+			// Azure Pipelines starts each step with a section.
+			line = logLine{kind: logGroup, text: "▸ " + strings.TrimPrefix(text, "##[section]Starting: ")}
+		case strings.HasPrefix(text, "##[command]"):
+			line = logLine{kind: logCommand, text: "$ " + strings.TrimPrefix(text, "##[command]")}
 		case strings.HasPrefix(text, "##[error]"), strings.HasPrefix(text, "::error"):
 			line = logLine{kind: logError, text: "✗ " + afterMarker(text)}
 		case strings.HasPrefix(text, "##[warning]"), strings.HasPrefix(text, "::warning"):
 			line = logLine{kind: logWarning, text: "! " + afterMarker(text)}
-		case strings.HasPrefix(text, "##[debug]"), strings.HasPrefix(text, "##[notice]"), strings.HasPrefix(text, "::debug::"):
+		case strings.HasPrefix(text, "##[debug]"), strings.HasPrefix(text, "##[notice]"), strings.HasPrefix(text, "##[section]"), strings.HasPrefix(text, "::debug::"):
 			line = logLine{kind: logDim, text: afterMarker(text)}
 		case strings.HasPrefix(text, "[command]"):
 			line = logLine{kind: logCommand, text: "$ " + strings.TrimPrefix(text, "[command]")}

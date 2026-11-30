@@ -145,8 +145,11 @@ func (m pullRequestModel) topLines(width int) []string {
 	left := prAppBadge.Render("Pull Requests")
 	if workspace.Repo != "" {
 		forge := "GitHub"
-		if workspace.Forge == pullrequest.ForgeGitea {
+		switch workspace.Forge {
+		case pullrequest.ForgeGitea:
 			forge = "Gitea"
+		case pullrequest.ForgeAzureDevOps:
+			forge = "Azure DevOps"
 		}
 		left += "  " + prBoldStyle.Render(workspace.Repo) + dimStyle.Render(" · "+forge)
 		if workspace.Branch != "" {
@@ -165,7 +168,7 @@ func (m pullRequestModel) topLines(width int) []string {
 	if !ok {
 		return lines
 	}
-	lines = append(lines, ansi.Truncate(prHeadingStyle.Render(fmt.Sprintf("#%d", pull.Number))+" "+prBoldStyle.Render(pull.Title), width, "…"))
+	lines = append(lines, ansi.Truncate(prHeadingStyle.Render(m.ref(pull.Number))+" "+prBoldStyle.Render(pull.Title), width, "…"))
 	lines = append(lines, ansi.Truncate(m.pullMeta(pull), width, "…"))
 	if m.screen == prJobScreen {
 		lines = append(lines, m.jobHeader(width)...)
@@ -369,7 +372,7 @@ func (m pullRequestModel) listLines(width, height int) []string {
 		if pull.Draft {
 			title = dimStyle.Render("[draft] " + title)
 		}
-		row := marker + prHeadingStyle.Render(fmt.Sprintf("#%-6d", pull.Number)) + pad(title, titleWidth)
+		row := marker + prHeadingStyle.Render(fmt.Sprintf("%-7s", m.ref(pull.Number))) + pad(title, titleWidth)
 		for _, column := range []struct {
 			value string
 			width int
@@ -403,7 +406,8 @@ func (m pullRequestModel) overviewLines(width int) []string {
 		if state != nil && state.loaded {
 			shown := 0
 			for _, check := range state.checks {
-				if check.State == pullrequest.CheckFail && shown < 3 {
+				// Required failures are listed under Required.
+				if check.State == pullrequest.CheckFail && !check.Required && shown < 3 {
 					field("", checkIcon(check.State)+" "+check.Name)
 					shown++
 				}
@@ -416,22 +420,45 @@ func (m pullRequestModel) overviewLines(width int) []string {
 	default:
 		field("Checks", dimStyle.Render("none reported"))
 	}
+	if pull.RequiredChecks && state != nil && state.loaded && state.head == pull.HeadCommit {
+		required, blocking := 0, pullrequest.Blocking(state.checks)
+		for _, check := range state.checks {
+			if check.Required {
+				required++
+			}
+		}
+		switch {
+		case len(blocking) > 0:
+			field("Required", errorStyle.Render(fmt.Sprintf("%d of %d not passing; can't be completed yet", len(blocking), required)))
+			for index, check := range blocking {
+				if index == 5 {
+					field("", dimStyle.Render(fmt.Sprintf("… and %d more", len(blocking)-index)))
+					break
+				}
+				field("", checkIcon(check.State)+" "+check.Blocker())
+			}
+		case required > 0:
+			field("Required", workingStyle.Render(fmt.Sprintf("all %d passing", required)))
+		}
+	}
 	if pull.ReviewDecision != "" {
 		style := dimStyle
 		switch pull.ReviewDecision {
-		case "approved":
+		case "approved", "approved with suggestions":
 			style = workingStyle
-		case "changes requested":
+		case "changes requested", "rejected":
 			style = errorStyle
+		case "waiting for author":
+			style = waitingStyle
 		}
 		field("Review", style.Render(pull.ReviewDecision))
 	}
 	if pull.Mergeable != "" {
 		style := workingStyle
 		switch pull.Mergeable {
-		case "conflicts", "not mergeable":
+		case "conflicts", "not mergeable", "rejected by policy", "merge failed":
 			style = errorStyle
-		case "unknown":
+		case "unknown", "checking":
 			style = dimStyle
 		}
 		field("Merge", style.Render(pull.Mergeable))
@@ -626,6 +653,9 @@ func (m pullRequestModel) noticeLines(width int) []string {
 			lines = append(lines, wrap(warning, waitingStyle)...)
 		}
 	}
+	if m.notice != "" {
+		lines = append(lines, wrap(m.notice, workingStyle)...)
+	}
 	if m.err != nil {
 		lines = append(lines, wrap(m.err.Error(), errorStyle)...)
 	}
@@ -634,7 +664,14 @@ func (m pullRequestModel) noticeLines(width int) []string {
 
 func (m pullRequestModel) confirmPrompt() string {
 	pull, _ := m.viewed()
-	prompt := fmt.Sprintf("%s #%d into %s", m.pending.label, pull.Number, pull.BaseBranch)
+	prompt := fmt.Sprintf("%s %s into %s", m.pending.label, m.ref(pull.Number), pull.BaseBranch)
+	if m.snapshot.Workspace.Forge == pullrequest.ForgeAzureDevOps {
+		strategy := "Merge (no fast forward)"
+		if m.pending.method == pullrequest.MergeMethodSquash {
+			strategy = "Squash commit"
+		}
+		prompt = fmt.Sprintf("Complete %s into %s with %s", m.ref(pull.Number), pull.BaseBranch, strategy)
+	}
 	if m.pending.deleteBranch {
 		prompt += " and delete " + pull.HeadBranch
 	}
@@ -679,11 +716,11 @@ func (m pullRequestModel) help(width int) string {
 	case m.merging:
 		return keyHints(width, "ctrl+c", "quit (the merge may still complete)")
 	case m.screen == prListScreen:
-		return keyHints(width, "↑↓", "move", "enter", "open", "r", "refresh", "q", "quit")
+		return keyHints(width, "↑↓", "move", "enter", "open", "w", "browser", "y", "copy link", "r", "refresh", "q", "quit")
 	case m.screen == prJobScreen:
-		return keyHints(width, "↑↓", "scroll", "e/E", "next/prev error", "n/p", "step", "g/G", "top/bottom", "r", "refresh", "esc", "back", "q", "quit")
+		return keyHints(width, "↑↓", "scroll", "e/E", "next/prev error", "n/p", "step", "g/G", "top/bottom", "r", "refresh", "w", "browser", "y", "copy link", "esc", "back", "q", "quit")
 	}
-	merge := []string{"m", "merge", "s", "squash", "M/S", "+delete branch"}
+	merge := []string{"m", "merge", "s", "squash", "M/S", "+delete branch", "w", "browser", "y", "copy link"}
 	switch m.tab {
 	case prChecksTab:
 		return keyHints(width, append([]string{"↑↓", "move", "enter", "log", "1-3", "tabs"}, append(merge, "esc", "back", "q", "quit")...)...)

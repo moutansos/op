@@ -1,8 +1,10 @@
 // Package pullrequest links a project checkout to its forge pull requests,
 // their CI checks and diffs, and merges them. GitHub repositories use the gh
-// CLI, which is never run through a shell. Every other host is treated as
-// Gitea and is called over its REST API with the token of the matching tea
-// login.
+// CLI, which is never run through a shell. Azure DevOps repositories are
+// called over its REST API with a personal access token or the Azure CLI's
+// credentials. Every other
+// host is treated as Gitea and is called over its REST API with the token of
+// the matching tea login.
 package pullrequest
 
 import (
@@ -15,7 +17,9 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -27,8 +31,9 @@ import (
 type Forge string
 
 const (
-	ForgeGitHub Forge = "github"
-	ForgeGitea  Forge = "gitea"
+	ForgeGitHub      Forge = "github"
+	ForgeGitea       Forge = "gitea"
+	ForgeAzureDevOps Forge = "azure-devops"
 )
 
 // MergeMethod is how a pull request is merged into its base branch.
@@ -51,8 +56,19 @@ type Workspace struct {
 	Remote    string
 	RemoteURL string
 	Host      string
-	Repo      string
-	Forge     Forge
+	// Repo is owner/repository, or organization/project/repository on Azure
+	// DevOps.
+	Repo  string
+	Forge Forge
+}
+
+// Ref names a pull request the way its forge does: !12 on Azure DevOps and
+// #12 elsewhere.
+func (w Workspace) Ref(number int) string {
+	if w.Forge == ForgeAzureDevOps {
+		return "!" + strconv.Itoa(number)
+	}
+	return "#" + strconv.Itoa(number)
 }
 
 // Checks summarizes CI results. Gitea only reports them once a pull
@@ -84,6 +100,10 @@ type PullRequest struct {
 	Deletions       int
 	ChangedFiles    int
 	UpdatedAt       time.Time
+	// RequiredChecks reports that the forge marks the checks that must pass
+	// before the pull request can be merged (Check.Required), so it is not
+	// merged until they are loaded and passing.
+	RequiredChecks bool
 }
 
 // Snapshot is the workspace and its open pull requests. Current indexes the
@@ -118,6 +138,9 @@ type Command struct {
 	Directory string
 	Name      string
 	Args      []string
+	// Env adds KEY=value variables to the inherited environment. Secrets go
+	// here rather than in Args, which other users can read from ps.
+	Env []string
 }
 
 // Runner runs a command and returns its standard output. A failure includes
@@ -155,6 +178,7 @@ func (execRunner) Run(ctx context.Context, command Command) ([]byte, error) {
 		// Some failures are recognized by git's English messages.
 		cmd.Env = append(cmd.Env, "LC_ALL=C")
 	}
+	cmd.Env = append(cmd.Env, command.Env...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 2 * time.Second
 	var stdout, stderr bytes.Buffer
@@ -178,6 +202,9 @@ type Dependencies struct {
 	HTTP     HTTPDoer
 	// GiteaLogin finds the API URL and token for a Gitea host.
 	GiteaLogin func(host string) (GiteaLogin, error)
+	// AzureLogin finds the API URL and credentials for an Azure DevOps
+	// organization.
+	AzureLogin func(ctx context.Context, organization string) (AzureLogin, error)
 }
 
 // Client reads and merges the pull requests of the checkout containing Directory.
@@ -187,6 +214,11 @@ type Client struct {
 	lookPath   func(string) (string, error)
 	http       HTTPDoer
 	giteaLogin func(string) (GiteaLogin, error)
+	azureLogin func(context.Context, string) (AzureLogin, error)
+	now        func() time.Time
+	// azureToken caches the Azure CLI token, which takes a second to get.
+	azureMu    sync.Mutex
+	azureToken azureToken
 }
 
 func New(directory string) *Client {
@@ -207,6 +239,8 @@ func NewWithDependencies(directory string, dependencies Dependencies) *Client {
 		lookPath:   dependencies.LookPath,
 		http:       dependencies.HTTP,
 		giteaLogin: dependencies.GiteaLogin,
+		azureLogin: dependencies.AzureLogin,
+		now:        time.Now,
 	}
 	if client.runner == nil {
 		client.runner = execRunner{}
@@ -219,6 +253,9 @@ func NewWithDependencies(directory string, dependencies Dependencies) *Client {
 	}
 	if client.giteaLogin == nil {
 		client.giteaLogin = LoadTeaLogin
+	}
+	if client.azureLogin == nil {
+		client.azureLogin = client.loadAzureLogin
 	}
 	return client
 }
@@ -236,12 +273,26 @@ type forge interface {
 	job(context.Context, Workspace, Check) (Job, error)
 }
 
-func (c *Client) forge(workspace Workspace) (forge, error) {
-	if workspace.Forge == ForgeGitHub {
+// branchDeletingForge deletes a pull request's branch itself as part of the
+// merge, so op confirms the deletion instead of pushing it.
+type branchDeletingForge interface {
+	branchDeleted(ctx context.Context, workspace Workspace, branch string) (bool, error)
+}
+
+func (c *Client) forge(ctx context.Context, workspace Workspace) (forge, error) {
+	switch workspace.Forge {
+	case ForgeGitHub:
 		if _, err := c.lookPath("gh"); err != nil {
 			return nil, domain.ResourceError(domain.ErrorCodeDependency, "pullrequest.forge", "gh", "gh executable was not found in PATH", err)
 		}
 		return githubForge{client: c}, nil
+	case ForgeAzureDevOps:
+		organization, _, _ := splitAzureRepo(workspace)
+		login, err := c.azureLogin(ctx, organization)
+		if err != nil {
+			return nil, err
+		}
+		return azureForge{client: c, login: login}, nil
 	}
 	login, err := c.giteaLogin(workspace.Host)
 	if err != nil {
@@ -381,7 +432,7 @@ func (c *Client) status(ctx context.Context, directory string) (checkoutStatus, 
 
 // List returns up to 100 open pull requests in the forge's default order.
 func (c *Client) List(ctx context.Context, workspace Workspace) ([]PullRequest, error) {
-	forge, err := c.forge(workspace)
+	forge, err := c.forge(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +441,7 @@ func (c *Client) List(ctx context.Context, workspace Workspace) ([]PullRequest, 
 
 // Checks lists the CI checks of a pull request's head commit, failures first.
 func (c *Client) Checks(ctx context.Context, workspace Workspace, pull PullRequest) ([]Check, error) {
-	forge, err := c.forge(workspace)
+	forge, err := c.forge(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +455,7 @@ func (c *Client) Checks(ctx context.Context, workspace Workspace, pull PullReque
 
 // Diff returns a pull request's changes split into files.
 func (c *Client) Diff(ctx context.Context, workspace Workspace, pull PullRequest) ([]DiffFile, error) {
-	forge, err := c.forge(workspace)
+	forge, err := c.forge(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +472,7 @@ func (c *Client) Job(ctx context.Context, workspace Workspace, check Check) (Job
 	if !check.HasJob {
 		return Job{}, domain.FieldError(domain.ErrorCodeInvalidArgument, "pullrequest.job", "check", "check is not a CI job with a readable log")
 	}
-	forge, err := c.forge(workspace)
+	forge, err := c.forge(ctx, workspace)
 	if err != nil {
 		return Job{}, err
 	}
@@ -441,7 +492,7 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	if request.HeadBranch == "" || request.BaseBranch == "" {
 		return MergeResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "branch", "head and base branches are required")
 	}
-	forge, err := c.forge(workspace)
+	forge, err := c.forge(ctx, workspace)
 	if err != nil {
 		return MergeResult{}, err
 	}
@@ -465,11 +516,12 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	localExists := localErr == nil
 	localPushed := deleteBranches && localExists && c.pushed(ctx, dir, remote, localBranch, head, request.HeadCommit)
 
+	ref := workspace.Ref(request.Number)
 	merged, err := forge.merge(ctx, workspace, request)
 	var unconfirmed *unconfirmedMerge
 	if errors.As(err, &unconfirmed) {
 		return MergeResult{
-			Steps:    []string{fmt.Sprintf("The forge accepted the merge of #%d, but its result could not be read back: %s", request.Number, firstLine(unconfirmed.err))},
+			Steps:    []string{fmt.Sprintf("The forge accepted the merge of %s, but its result could not be read back: %s", ref, firstLine(unconfirmed.err))},
 			Warnings: []string{"Left the branches and checkout unchanged. Refresh to see whether it merged."},
 		}, nil
 	}
@@ -478,7 +530,7 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	}
 	var result MergeResult
 	if !merged {
-		result.Steps = append(result.Steps, fmt.Sprintf("The forge accepted #%d but has not merged it yet; it may be queued or waiting for checks.", request.Number))
+		result.Steps = append(result.Steps, fmt.Sprintf("The forge accepted %s but has not merged it yet; it may be queued or waiting for checks.", ref))
 		result.Warnings = append(result.Warnings, "Left the branches and checkout unchanged until the merge completes.")
 		return result, nil
 	}
@@ -486,12 +538,22 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 	if request.Method == MergeMethodSquash {
 		verb = "Squash-merged"
 	}
-	result.Steps = append(result.Steps, fmt.Sprintf("%s #%d into %s.", verb, request.Number, base))
+	result.Steps = append(result.Steps, fmt.Sprintf("%s %s into %s.", verb, ref, base))
 
 	if keepBranches {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("Kept branch %s because it is in a fork.", head))
 	}
-	if deleteBranches {
+	deleter, forgeDeletes := forge.(branchDeletingForge)
+	if deleteBranches && forgeDeletes {
+		switch deleted, err := deleter.branchDeleted(ctx, workspace, head); {
+		case err != nil:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Could not confirm that the forge deleted remote branch %s: %s", head, firstLine(err)))
+		case deleted:
+			result.Steps = append(result.Steps, fmt.Sprintf("Deleted remote branch %s.", head))
+		default:
+			result.Warnings = append(result.Warnings, fmt.Sprintf("The forge kept remote branch %s; it may be locked or protected.", head))
+		}
+	} else if deleteBranches {
 		if _, err := c.run(ctx, dir, "git", "push", remote, "--delete", "refs/heads/"+head); err == nil {
 			result.Steps = append(result.Steps, fmt.Sprintf("Deleted remote branch %s.", head))
 		} else if strings.Contains(err.Error(), "remote ref does not exist") {
@@ -522,7 +584,7 @@ func (c *Client) Merge(ctx context.Context, workspace Workspace, request MergeRe
 				}
 			}
 			if onBase || switched {
-				if _, err := c.run(ctx, dir, "git", "pull", "--ff-only"); err != nil {
+				if _, err := c.runEnv(ctx, gitEnv(forge), dir, "git", "pull", "--ff-only"); err != nil {
 					result.Warnings = append(result.Warnings, fmt.Sprintf("Could not pull %s: %s", base, firstLine(err)))
 				} else {
 					result.Steps = append(result.Steps, fmt.Sprintf("Pulled %s.", base))
@@ -582,18 +644,101 @@ func (c *Client) run(ctx context.Context, directory, name string, args ...string
 	return c.runner.Run(ctx, Command{Directory: directory, Name: name, Args: args})
 }
 
+func (c *Client) runEnv(ctx context.Context, env []string, directory, name string, args ...string) ([]byte, error) {
+	return c.runner.Run(ctx, Command{Directory: directory, Name: name, Args: args, Env: env})
+}
+
+// gitAuthForge supplies environment variables that let git reach the forge
+// with the same credentials as its API, for hosts where git may have none.
+type gitAuthForge interface {
+	gitEnv() []string
+}
+
+func gitEnv(forge forge) []string {
+	if auth, ok := forge.(gitAuthForge); ok {
+		return auth.gitEnv()
+	}
+	return nil
+}
+
 // DetectForge maps a remote host to the CLI that manages it.
 func DetectForge(host string) Forge {
 	host = strings.ToLower(host)
 	if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.com") {
 		return ForgeGitHub
 	}
+	if host == "dev.azure.com" || host == "ssh.dev.azure.com" || strings.HasSuffix(host, ".visualstudio.com") {
+		return ForgeAzureDevOps
+	}
 	return ForgeGitea
 }
 
 // ParseRemoteURL extracts the host and owner/repository path from HTTPS, SSH,
-// and SCP-style git remote URLs.
+// and SCP-style git remote URLs. Azure DevOps paths become
+// organization/project/repository.
 func ParseRemoteURL(raw string) (host, repo string, ok bool) {
+	host, repo, ok = parseRemoteURL(raw)
+	if !ok || DetectForge(host) != ForgeAzureDevOps {
+		return host, repo, ok
+	}
+	if repo, ok = azureRepoPath(host, repo); !ok {
+		return "", "", false
+	}
+	return host, repo, true
+}
+
+// azureRepoPath reads the remote forms Azure DevOps hands out:
+//
+//	dev.azure.com/{org}/{project}/_git/{repo}
+//	{org}.visualstudio.com[/DefaultCollection]/{project}/_git/{repo}
+//	ssh.dev.azure.com:v3/{org}/{project}/{repo}
+//	vs-ssh.visualstudio.com:v3/{org}/{project}/{repo}
+//
+// A repository named like its project may leave the project out before _git.
+func azureRepoPath(host, path string) (string, bool) {
+	segments := strings.Split(path, "/")
+	for index, segment := range segments {
+		// HTTPS paths arrive decoded; SCP-style SSH paths keep their %20s.
+		if unescaped, err := url.PathUnescape(segment); err == nil {
+			segment = unescaped
+		}
+		if segment == "" {
+			return "", false
+		}
+		segments[index] = segment
+	}
+	if segments[0] == "v3" {
+		if len(segments) != 4 {
+			return "", false
+		}
+		return strings.Join(segments[1:], "/"), true
+	}
+	var organization string
+	if host == "dev.azure.com" {
+		organization, segments = segments[0], segments[1:]
+	} else {
+		organization, _, _ = strings.Cut(host, ".")
+		if len(segments) > 0 && strings.EqualFold(segments[0], "DefaultCollection") {
+			segments = segments[1:]
+		}
+	}
+	gitIndex := slices.Index(segments, "_git")
+	if gitIndex < 0 || gitIndex > 1 || gitIndex == len(segments)-1 {
+		return "", false
+	}
+	// _git/_optimized/{repo} and _git/_full/{repo} are clone variants.
+	repo := segments[len(segments)-1]
+	if len(segments)-gitIndex > 3 || (len(segments)-gitIndex == 3 && !strings.HasPrefix(segments[gitIndex+1], "_")) {
+		return "", false
+	}
+	project := repo
+	if gitIndex == 1 {
+		project = segments[0]
+	}
+	return organization + "/" + project + "/" + repo, true
+}
+
+func parseRemoteURL(raw string) (host, repo string, ok bool) {
 	raw = strings.TrimSpace(raw)
 	var path string
 	if strings.Contains(raw, "://") {

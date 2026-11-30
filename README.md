@@ -34,8 +34,11 @@ Linux/WSL runtime dependencies:
 - The command configured for the default project opener (`nvim .` by default), plus `nvim` for the
   in-project Neovim action.
 - `code` only when `actions.guiEditors` is enabled.
-- Only for the [pull request viewer](#pull-request-viewer): `gh` logged in to GitHub, or a `tea`
-  login for each Gitea host (op reads tea's config for the token; the `tea` binary is not run).
+- Only for the [pull request viewer](#pull-request-viewer): `gh` logged in to GitHub, a `tea`
+  login for each Gitea host (op reads tea's config for the token; the `tea` binary is not run), or
+  for Azure DevOps either `az login` or a personal access token in `AZURE_DEVOPS_EXT_PAT`. Opening a
+  pull request in the browser uses `BROWSER`, `wslview` or Windows under WSL, or `xdg-open`; copying
+  its link uses `clip.exe` under WSL, `wl-copy`, `xclip`, `xsel`, or the tmux buffer.
 
 Native Windows proxy dependency:
 
@@ -281,14 +284,56 @@ three tabs:
 
 The pull requests come from gh's resolved base remote (set by `gh repo set-default`), else the
 current branch's remote, else `origin`, else the first remote. GitHub, GHE.com, and any host that
-`gh auth status --hostname` accepts go through `gh`. Every other host is treated as Gitea and called
+`gh auth status --hostname` accepts go through `gh`. Azure DevOps hosts are described
+[below](#azure-devops). Every other host is treated as Gitea and called
 over its REST API (`/api/v1`) with the token of the tea login whose URL or SSH host matches, read
 from `$XDG_CONFIG_HOME/tea/config.yml`, `~/.config/tea/config.yml`, or `~/.tea/tea.yml`. When
 several logins match, tea's default login wins. op does not refresh expired OAuth tokens; running any
-`tea` command does. Both forges support every tab and merge option. Gitea does not report review
+`tea` command does. Every forge supports every tab and merge option. Gitea does not report review
 decisions or check durations, and its list shows a pull request's check results once that pull
 request has been opened. Status links that older Gitea versions wrote with a job's index instead of
 its ID are resolved through the run's job list.
+
+### Azure DevOps
+
+Remotes on `dev.azure.com`, `ssh.dev.azure.com`, and `*.visualstudio.com` (HTTPS or SSH, with or
+without `DefaultCollection`) go to the Azure DevOps REST API. op authenticates the way the
+Azure DevOps CLI extension does: a personal access token in `AZURE_DEVOPS_EXT_PAT` (Code read &
+write; Build read for logs), else an Entra ID token from `az account get-access-token`, which op
+caches until shortly before it expires. Azure DevOps Server (on-premises) is not supported.
+
+Pull requests are named `!12`, and the list shows active pull requests with their creator, the
+review state from the votes (approved, approved with suggestions, waiting for author, rejected, or
+review required), and the merge preview's status. The Checks tab lists what Azure DevOps lists
+before a pull request can be completed, each marked **Required** or **Optional**:
+
+- Every applicable branch policy: build validation, minimum reviewers, required reviewers, comment
+  resolution, work item linking, and status policies. An expired build counts as failed.
+- Pull request statuses that no status policy covers, newest per name.
+- One check per required reviewer, which passes on an approval (with or without suggestions).
+- The merge preview: no merge conflicts, still checking, conflicts, or a merge failure.
+
+`enter` on a build shows its tasks as steps and its job logs, with `##[section]` steps as `▸`
+headings. The Diff tab shows what Azure DevOps shows: the merge preview against the target branch.
+Azure DevOps has no patch API, so op fetches `refs/pull/<id>/merge` (only when the commits are not
+already local) and diffs it with git. The fetch goes to the repository's HTTPS URL with the same
+credentials as the API, passed to git as an `http.extraHeader` through `GIT_CONFIG_*` environment
+variables (git 2.31 or later). It works without a git credential helper or an HTTPS remote, and
+the token never appears in process arguments. The `git pull` after completing a pull request gets
+the same header. While a pull
+request has conflicts it shows the source branch against its merge base instead.
+
+Completing a pull request is gated. The viewer refuses `m`, `s`, `M`, and `S` until the required
+checks are loaded for the commit on screen and every one of them has passed, and names what is in
+the way. It checks again when you confirm. op then reads the pull request, its policies, and its
+reviewers again, and refuses if anything is still in the way: a required check not passing, a draft,
+new commits since you looked, or a merge type that the branch's "Limit merge types" policy does not
+allow. Only then does it complete the pull request with `lastMergeSourceCommit` pinned to the commit
+you reviewed and `bypassPolicy` off, so Azure DevOps enforces its policies too. `m` uses Merge (no
+fast forward) and `s` uses Squash commit. With `M` or `S`, Azure DevOps deletes the source branch
+as part of completing it, and op confirms the branch is gone. Linked work items are not transitioned.
+Azure DevOps merges in the background: if the pull request is still completing after about ten
+seconds, the checkout is left alone and a refresh shows the result.
 
 | Key                                         | Action                                                                                 |
 | ------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -303,11 +348,14 @@ its ID are resolved through the run's job list.
 | `s`                                         | Squash-merge.                                                                          |
 | `M`, `S`                                    | Merge or squash-merge, then delete the branch.                                         |
 | `y`                                         | Confirm a merge. Any of `n`, `esc`, or `q` cancels it.                                 |
+| `w`                                         | Open the pull request (the open one, or the one selected in the list) in the browser.  |
+| `y`                                         | Copy the pull request's link, when no merge is waiting for confirmation.               |
 | `r`                                         | Refresh the list and the open pull request, or the open job.                           |
 | `esc`, `h`, `left`, `backspace`             | Go back: job to Checks, pull request to the list. `esc` on the list closes the viewer. |
 | `q`, `ctrl+c`                               | Close the viewer.                                                                      |
 
-Every merge asks for confirmation first, and drafts must be marked ready first. Merges are pinned
+Every merge asks for confirmation first, and drafts must be marked ready first. On Azure DevOps,
+required checks must pass too (see [Azure DevOps](#azure-devops)). Merges are pinned
 to the head commit that was shown. The checkout is read again when the merge runs, so changes
 made in another pane since the viewer opened are respected. After the forge merges the pull request:
 

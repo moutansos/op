@@ -182,6 +182,13 @@ func (g giteaForge) repoPath(workspace Workspace, rest string) string {
 }
 
 func (g giteaForge) request(ctx context.Context, method, path string, body any) ([]byte, error) {
+	headers := map[string]string{"Authorization": "token " + g.login.Token, "Accept": "application/json"}
+	return apiRequest(ctx, g.client.http, method, strings.TrimRight(g.login.URL, "/")+"/api/v1/"+path, headers, body)
+}
+
+// apiRequest sends a REST request with a JSON body, if any, and returns the
+// body of a 2xx response. Other responses become an *apiError.
+func apiRequest(ctx context.Context, doer HTTPDoer, method, target string, headers map[string]string, body any) ([]byte, error) {
 	var payload io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -190,16 +197,17 @@ func (g giteaForge) request(ctx context.Context, method, path string, body any) 
 		}
 		payload = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(g.login.URL, "/")+"/api/v1/"+path, payload)
+	request, err := http.NewRequestWithContext(ctx, method, target, payload)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Authorization", "token "+g.login.Token)
-	request.Header.Set("Accept", "application/json")
+	for key, value := range headers {
+		request.Header.Set(key, value)
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := g.client.http.Do(request)
+	response, err := doer.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +218,11 @@ func (g giteaForge) request(ctx context.Context, method, path string, body any) 
 	}
 	if len(data) > maxResponseBytes {
 		return nil, fmt.Errorf("the response is larger than %d MiB", maxResponseBytes>>20)
+	}
+	if response.StatusCode == http.StatusNonAuthoritativeInfo {
+		// Azure DevOps answers a credential it does not accept with a 203
+		// sign-in page.
+		return nil, &apiError{status: http.StatusUnauthorized, message: "the credentials were not accepted"}
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		var decoded struct {
@@ -222,6 +235,10 @@ func (g giteaForge) request(ctx context.Context, method, path string, body any) 
 }
 
 func (g giteaForge) fail(ctx context.Context, op, resource, action string, err error) error {
+	return apiFailure(ctx, op, resource, action, err)
+}
+
+func apiFailure(ctx context.Context, op, resource, action string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return domain.ResourceError(domain.CodeOf(ctxErr), op, resource, action, ctxErr)
 	}

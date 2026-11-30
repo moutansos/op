@@ -40,8 +40,43 @@ type Check struct {
 	HasJob bool
 	// RunID and JobID come from the job link. Gitea before 1.26 linked the
 	// job's index within the run rather than its ID; the forge resolves it.
+	// On Azure DevOps RunID is the build ID.
 	RunID int64
 	JobID int64
+	// Required checks must pass before the pull request can be merged. Only
+	// forges that set PullRequest.RequiredChecks report it.
+	Required bool
+}
+
+// Passed reports whether a check no longer stands in the way of a merge.
+func (c Check) Passed() bool {
+	return c.State == CheckPass || c.State == CheckNeutral || c.State == CheckSkipped
+}
+
+// Blocker describes a required check that has not passed.
+func (c Check) Blocker() string {
+	detail := "failed"
+	switch c.State {
+	case CheckPending:
+		detail = "pending"
+	case CheckCancelled:
+		detail = "cancelled"
+	}
+	if c.Description != "" {
+		detail += ": " + c.Description
+	}
+	return c.Name + " (" + detail + ")"
+}
+
+// Blocking returns the required checks that have not passed.
+func Blocking(checks []Check) []Check {
+	var blocking []Check
+	for _, check := range checks {
+		if check.Required && !check.Passed() {
+			blocking = append(blocking, check)
+		}
+	}
+	return blocking
 }
 
 // JobKey identifies a check's job for caching.
