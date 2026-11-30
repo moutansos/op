@@ -285,6 +285,7 @@ func (r *runner) getService(ctx context.Context, dependencies ...string) (Servic
 		DashboardCommand:        strings.Join(append(slices.Clone(baseArgs), "dashboard"), " "),
 		TreeCommand:             strings.Join(append(slices.Clone(baseArgs), "tree"), " "),
 		PullRequestCommand:      strings.Join(append(slices.Clone(baseArgs), "pr"), " "),
+		MenuCommand:             strings.Join(baseArgs, " "),
 		Output:                  r.options.Stdout,
 		Error:                   r.options.Stderr,
 	})

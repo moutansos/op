@@ -100,6 +100,7 @@ type Options struct {
 	DashboardCommand        string
 	TreeCommand             string
 	PullRequestCommand      string
+	MenuCommand             string
 	OperationLockDirectory  string
 	// GitStatusCachePath shares repository state between op processes. New
 	// uses the per-user default when empty; NewWithDependencies keeps the
@@ -174,6 +175,7 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 		DashboardCommand:   dashboardCommand,
 		TreeCommand:        treeCommand,
 		PullRequestCommand: pullRequestCommand,
+		MenuCommand:        options.MenuCommand,
 		EditorCommand:      defaultOpener.Command,
 		PreferredShell:     cfg.PreferredShell,
 		ShellPaneRows:      cfg.Tmux.ShellPaneRows,

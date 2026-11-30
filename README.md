@@ -136,7 +136,7 @@ Commands:
 
 | Command                                                                       | Behavior                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. |
+| `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `P`. See [Pull Request Viewer](#pull-request-viewer).    |
 | `op projects [--json]`                                                        | List discovered projects and custom entries.                                                                                                                                                |
@@ -186,6 +186,20 @@ random-shell project selection, returning to the managed dashboard instead.
 terminal, the same viewer as `op pr` and the tmux `prefix` + `P` popup. It is left out for projects
 `op` already knows are not Git repositories. For a folder whose state is unknown, the viewer itself
 reports that it is not inside a repository.
+
+### Menu Popup
+
+Inside the managed session, press `prefix` + `O` (`ctrl+b O` with tmux's default prefix) to run
+plain `op` in a popup over the focused pane, starting in that pane's directory. In a project window
+it opens that project's action menu; anywhere else, including the dashboard window, it asks for a
+project first. Actions such as `nvim` or `cd-here` run inside the popup, which closes when they exit;
+openers switch the client to the project window. If `op` fails before it starts, the popup stays
+open to show the error.
+
+`op` installs the binding when it reconciles the managed session, for example whenever the
+dashboard starts, and refreshes it when the session name or `op` executable changes. tmux key
+bindings are server-wide, so the binding checks the session name and does nothing in other
+sessions. Default tmux leaves `O` unbound; lowercase `o` stays `select-pane`.
 
 Opening an existing project selects its healthy tagged window. `--new-instance` creates a suffixed
 additional window. A normal local `open` fast-forward pulls a clean Git worktree before opening it

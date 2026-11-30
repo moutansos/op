@@ -975,7 +975,7 @@ func TestSnapshotTrimsOnlyTagLineEndingsAndMapsPaneState(t *testing.T) {
 
 func TestCurrentProjectTargeting(t *testing.T) {
 	fake := managedFake()
-	window := fake.windowNamed("op")
+	window := fake.addWindow("project", 1, "project")
 	fake.options[window.ID][optionProjectID] = "project-id\n"
 	fake.currentWindow = window.ID
 	manager := testManager(fake)
@@ -991,7 +991,7 @@ func TestCurrentProjectTargeting(t *testing.T) {
 		t.Fatalf("CurrentProjectID() = %q, %v, %v", id, found, err)
 	}
 	name, found, err := manager.CurrentProjectName(context.Background())
-	if err != nil || !found || name != "op" {
+	if err != nil || !found || name != "project" {
 		t.Fatalf("CurrentProjectName() = %q, %v, %v", name, found, err)
 	}
 	manager.lookupEnv = func(string) string { return "" }
@@ -1162,7 +1162,7 @@ func TestAttachOrSwitchDetectsSilentTargetedSwitch(t *testing.T) {
 
 func TestCallerTargetingAcceptsMatchingExplicitSocket(t *testing.T) {
 	fake := managedFake()
-	window := fake.windowNamed("op")
+	window := fake.addWindow("project", 1, "project")
 	fake.currentWindow = window.ID
 	fake.options[window.ID][optionProjectID] = "project-id"
 	fake.clients["client"] = &clientState{Name: "client", ActivePane: fake.panes[window.ID][0].ID}
@@ -1176,7 +1176,7 @@ func TestCallerTargetingAcceptsMatchingExplicitSocket(t *testing.T) {
 		t.Fatalf("CurrentProjectID() = %q, %v, %v", id, found, err)
 	}
 	name, found, err := manager.CurrentProjectName(context.Background())
-	if err != nil || !found || name != "op" {
+	if err != nil || !found || name != "project" {
 		t.Fatalf("CurrentProjectName() = %q, %v, %v", name, found, err)
 	}
 	if err := executeAttachOrSwitch(context.Background(), manager); err != nil {
@@ -1631,6 +1631,60 @@ func TestEnsurePopupBindingsInstallsPullRequestViewerOnPrefixP(t *testing.T) {
 	}
 	if got := client.bindings["prefix:P"]; !strings.Contains(got, "pane_current_path") {
 		t.Fatalf("stale P binding was not replaced: %q", got)
+	}
+}
+
+func TestEnsurePopupBindingsInstallsMenuOnPrefixOForManagedSessionOnly(t *testing.T) {
+	client := newFakeClient()
+	manager := newManager(ManagerConfig{Session: "code", MenuCommand: "'/opt/my op' --config /c.json"}, client, false)
+
+	if err := manager.ensurePopupBindings(context.Background()); err != nil {
+		t.Fatalf("ensure popup bindings: %v", err)
+	}
+	popup := `display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -w 80% -h 80% ` + quoteTmuxArgument("'/opt/my op' --config /c.json")
+	want := "bind-key -T prefix O if-shell -F #{==:#{session_name},code} run-shell -C " + quoteTmuxArgument(popup)
+	if got := client.bindings["prefix:O"]; got != want {
+		t.Fatalf("O binding = %q, want %q", got, want)
+	}
+	if got := client.bindings["prefix:o"]; got != "" {
+		t.Fatalf("o binding = %q, want tmux's select-pane left alone", got)
+	}
+
+	manager.config.Session = "work"
+	if err := manager.ensurePopupBindings(context.Background()); err != nil {
+		t.Fatalf("refresh popup bindings: %v", err)
+	}
+	if got := client.bindings["prefix:O"]; !strings.Contains(got, "#{==:#{session_name},work}") {
+		t.Fatalf("O binding for a renamed session was not replaced: %q", got)
+	}
+}
+
+func TestMenuBindingEscapesSessionNameAndCommandFormats(t *testing.T) {
+	manager := newManager(ManagerConfig{Session: "a,b}#c", MenuCommand: "/opt/#op"}, newFakeClient(), false)
+	command, _ := manager.menuBinding()
+	if command[2] != "#{==:#{session_name},a#,b#}##c}" {
+		t.Fatalf("condition = %q", command[2])
+	}
+	if !strings.Contains(command[3], "/opt/##op") {
+		t.Fatalf("commands = %q, want # doubled for run-shell's format pass", command[3])
+	}
+}
+
+func TestCurrentProjectNameIgnoresDashboardWindow(t *testing.T) {
+	fake := managedFake()
+	dashboard := fake.windowNamed("op")
+	fake.options[dashboard.ID][optionRole] = roleDashboard
+	fake.currentWindow = dashboard.ID
+	manager := testManager(fake)
+	manager.lookupEnv = func(key string) string {
+		if key == "TMUX" {
+			return "/tmp/tmux-1000/default,123,0"
+		}
+		return "%1"
+	}
+
+	if name, found, err := manager.CurrentProjectName(context.Background()); err != nil || found {
+		t.Fatalf("CurrentProjectName() = %q, %v, %v; want the dashboard skipped", name, found, err)
 	}
 }
 

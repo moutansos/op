@@ -38,12 +38,15 @@ type ManagerConfig struct {
 	TreeCommand      string
 	// PullRequestCommand runs in the prefix+P popup from the focused pane's directory.
 	PullRequestCommand string
-	EditorCommand      string
-	PreferredShell     string
-	ShellPaneRows      int
-	DefaultProfile     string
-	Output             io.Writer
-	Error              io.Writer
+	// MenuCommand runs in the prefix+O popup, which only the managed session
+	// binds, from the focused pane's directory with TMUX_PANE set to that pane.
+	MenuCommand    string
+	EditorCommand  string
+	PreferredShell string
+	ShellPaneRows  int
+	DefaultProfile string
+	Output         io.Writer
+	Error          io.Writer
 }
 
 // OpenProjectWindowRequest contains a resolved project. Callers must resolve a
@@ -112,6 +115,9 @@ func newManager(config ManagerConfig, client tmuxClient, bootstrapped bool) *Man
 	}
 	if config.PullRequestCommand == "" {
 		config.PullRequestCommand = "op pr"
+	}
+	if config.MenuCommand == "" {
+		config.MenuCommand = "op"
 	}
 	dashboardPaneCommand, _ := buildPersistentShellCommand(linuxPersistentShell(config.PreferredShell), config.DashboardCommand)
 	return &Manager{
@@ -785,13 +791,27 @@ func (m *Manager) CurrentProjectID(ctx context.Context) (projectID string, found
 }
 
 // CurrentProjectName supports legacy name-based targeting when no project tag
-// is present. The catalog remains responsible for resolving the name.
+// is present. The catalog remains responsible for resolving the name. The
+// dashboard window is never a project, even when a project shares its name.
 func (m *Manager) CurrentProjectName(ctx context.Context) (name string, found bool, err error) {
 	const op = "tmux.current_project_name"
 	defer m.recoverError(op, &err)
 	paneID, insideTmux, err := m.callerPane(op)
 	if err != nil || !insideTmux {
 		return "", false, err
+	}
+	windowID, err := m.client.CurrentWindow(ctx, paneID)
+	if err != nil {
+		return "", false, m.failure(op, "query current window", err)
+	}
+	if windowID = strings.TrimSpace(windowID); windowID != "" {
+		role, _, err := m.client.WindowOption(ctx, windowID, optionRole)
+		if err != nil {
+			return "", false, m.failure(op, "read current window role", err)
+		}
+		if trimLineEndings(role) == roleDashboard {
+			return "", false, nil
+		}
 	}
 	name, err = m.client.CurrentWindowName(ctx, paneID)
 	if err != nil {
@@ -1123,6 +1143,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		}
 	}
 
+	menuCommand, menuContains := m.menuBinding()
 	bindings := []struct {
 		table, key string
 		command    []string
@@ -1130,6 +1151,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 	}{
 		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: []string{"display-popup", m.config.TreeCommand}},
 		{table: "prefix", key: "P", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: []string{"display-popup", "pane_current_path", m.config.PullRequestCommand}},
+		{table: "prefix", key: "O", command: menuCommand, contains: menuContains},
 	}
 	for _, binding := range bindings {
 		current, exists, err := m.client.KeyBinding(ctx, binding.table, binding.key)
@@ -1148,6 +1170,38 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// menuBinding opens MenuCommand in a popup over the focused pane. tmux key
+// tables are server-wide, so if-shell limits it to the managed session.
+// Popups have no TMUX_PANE, and display-popup expands formats in neither -e
+// nor its command, so run-shell -C expands #{pane_id} first. The doubled
+// ##{pane_current_path} survives that pass and display-popup -d expands it,
+// which keeps directories with quotes or spaces intact.
+//
+// contains holds the pieces of the binding that list-keys prints verbatim, so
+// a changed session name or op command replaces a stale binding.
+func (m *Manager) menuBinding() (command, contains []string) {
+	popup := "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -w 80% -h 80% " +
+		quoteTmuxArgument(strings.ReplaceAll(m.config.MenuCommand, "#", "##"))
+	condition := "#{==:#{session_name}," + escapeFormatLiteral(m.config.Session) + "}"
+	commands := "run-shell -C " + quoteTmuxArgument(popup)
+	contains = append([]string{"if-shell"}, listKeysFragments(condition)...)
+	contains = append(contains, listKeysFragments(commands)...)
+	return []string{"if-shell", "-F", condition, commands}, contains
+}
+
+// escapeFormatLiteral makes value a literal inside a tmux format expression.
+func escapeFormatLiteral(value string) string {
+	return strings.NewReplacer("#", "##", ",", "#,", "}", "#}").Replace(value)
+}
+
+// listKeysFragments splits value around the characters list-keys may escape
+// when it prints a binding back.
+func listKeysFragments(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool {
+		return r == '"' || r == '\\' || r == '$' || r == '~' || r < ' ' || r == 0x7f
+	})
 }
 
 func containsAll(value string, fragments []string) bool {
