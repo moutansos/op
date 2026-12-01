@@ -225,7 +225,7 @@ Keys:
 | `a`                  | Choose a configured tmux or GUI project opener.                                          |
 | `w`                  | Create a worktree for the selected project.                                              |
 | `n`                  | Create and open a repository.                                                            |
-| `c`                  | Clone and open a repository.                                                             |
+| `c`                  | Clone a repository and show its progress.                                                |
 | `tab`, `shift+tab`   | Move between dashboard sections or form fields.                                          |
 | `1`, `2`, `3`        | Focus Projects, System, or Tmux.                                                         |
 | `r`                  | Refresh all snapshots immediately.                                                       |
@@ -244,8 +244,8 @@ project. Dashboard `enter` and `a` choose how the project should open; the targe
 `nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and custom
 commands. All but `choose-another-project` act on the current project. `choose-another-project` opens the project catalog
 and then that project's action menu, without offering another project switch.
-Create,
-clone, and worktree forms open their result using the configured default profile.
+Create and worktree forms open their result using the configured default profile. After a clone,
+press `enter` to open the repository with that profile or `esc` to stay on the dashboard.
 
 ## Pull Request Viewer
 

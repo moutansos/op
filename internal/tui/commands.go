@@ -55,6 +55,11 @@ type cloneFinishedMsg struct {
 	err    error
 }
 
+type cloneProgressMsg struct {
+	updates  <-chan domain.CloneProgress
+	progress domain.CloneProgress
+}
+
 type worktreeFinishedMsg struct {
 	result domain.CreateWorktreeResult
 	err    error
@@ -130,8 +135,7 @@ func (m Model) selectPaneCmd(paneID string) tea.Cmd {
 	}
 }
 
-func (m Model) openProjectCmd(projectID, profile string) tea.Cmd {
-	request := domain.OpenProjectRequest{ProjectID: projectID, Profile: profile}
+func (m Model) openProjectCmd(request domain.OpenProjectRequest) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, m.options.OperationTimeout)
 		defer cancel()
@@ -201,18 +205,36 @@ func (m Model) createProjectCmd(name string) tea.Cmd {
 	}
 }
 
-func (m Model) cloneProjectCmd(url, directory string) tea.Cmd {
-	request := domain.CloneRequest{
-		URL:          url,
-		Directory:    directory,
-		OpenOnFinish: true,
-		Profile:      m.options.DefaultProfile,
-	}
+func (m Model) cloneProjectCmd(url, directory string, updates chan<- domain.CloneProgress) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, m.options.OperationTimeout)
 		defer cancel()
+		defer close(updates)
+		request := domain.CloneRequest{
+			URL:       url,
+			Directory: directory,
+			Progress: func(progress domain.CloneProgress) {
+				select {
+				case updates <- progress:
+				case <-ctx.Done():
+				}
+			},
+		}
 		result, err := m.service.CloneProject(ctx, request)
 		return cloneFinishedMsg{result: result, err: err}
+	}
+}
+
+func (m Model) waitForCloneProgressCmd(updates <-chan domain.CloneProgress) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case progress, ok := <-updates:
+			if ok {
+				return cloneProgressMsg{updates: updates, progress: progress}
+			}
+		case <-m.ctx.Done():
+		}
+		return nil
 	}
 }
 

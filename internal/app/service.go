@@ -398,7 +398,7 @@ func (s *Service) CloneProject(ctx context.Context, request domain.CloneRequest)
 	}
 	defer release()
 	if _, err := s.repository.Clone(ctx, gitrepo.CloneOptions{
-		URL: request.URL, ParentDirectory: s.catalog.RepositoryRoot(), Directory: directory,
+		URL: request.URL, ParentDirectory: s.catalog.RepositoryRoot(), Directory: directory, Progress: request.Progress,
 	}); err != nil {
 		return domain.CloneResult{}, typed(ctx, op, domain.ErrorCodeInternal, "clone project", err)
 	}
@@ -496,7 +496,7 @@ func (s *Service) OpenProject(ctx context.Context, request domain.OpenProjectReq
 	if err != nil {
 		return domain.OpenProjectResult{}, err
 	}
-	return s.openResolved(ctx, project, request.Profile, request.NewInstance, request.DeferSelection, true)
+	return s.openResolved(ctx, project, request.Profile, request.NewInstance, request.DeferSelection, !request.SkipRepositoryUpdate)
 }
 
 func (s *Service) openResolved(ctx context.Context, project domain.Project, profile string, newInstance, deferSelection, allowPull bool) (domain.OpenProjectResult, error) {

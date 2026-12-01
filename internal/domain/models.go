@@ -52,6 +52,14 @@ type CloneRequest struct {
 	Directory    string `json:"directory,omitempty"`
 	OpenOnFinish bool   `json:"openOnFinish,omitempty"`
 	Profile      string `json:"profile,omitempty"`
+	// Progress receives updates synchronously during the clone, when available.
+	Progress func(CloneProgress) `json:"-"`
+}
+
+// CloneProgress describes the current Git stage rather than the overall clone.
+type CloneProgress struct {
+	Stage   string
+	Percent int // 0–100, or -1 when Git does not report a percentage for the stage.
 }
 
 type CreateWorktreeRequest struct {
@@ -67,6 +75,8 @@ type OpenProjectRequest struct {
 	Profile        string `json:"profile,omitempty"`
 	NewInstance    bool   `json:"newInstance,omitempty"`
 	DeferSelection bool   `json:"-"`
+	// SkipRepositoryUpdate avoids an immediate pull when opening a fresh clone.
+	SkipRepositoryUpdate bool `json:"-"`
 }
 
 type RunProjectActionRequest struct {

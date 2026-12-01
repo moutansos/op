@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/url"
@@ -25,6 +26,7 @@ type Command struct {
 	Directory string
 	Name      string
 	Args      []string
+	Progress  func(domain.CloneProgress)
 }
 
 // CommandRunner is the narrow process boundary used by Repository.
@@ -43,7 +45,17 @@ func (execCommandRunner) Run(ctx context.Context, command Command) ([]byte, erro
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 2 * time.Second
-	return cmd.CombinedOutput()
+	if command.Progress == nil {
+		return cmd.CombinedOutput()
+	}
+	// Git localizes its progress labels. Keep the labels stable for parsing.
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	var stdout bytes.Buffer
+	progress := &cloneProgressWriter{report: command.Progress}
+	cmd.Stdout, cmd.Stderr = &stdout, progress
+	err := cmd.Run()
+	progress.flush()
+	return append(stdout.Bytes(), progress.diagnostics.Bytes()...), err
 }
 
 // Repository performs local git operations without invoking a shell.
@@ -81,6 +93,7 @@ type CloneOptions struct {
 	URL             string
 	ParentDirectory string
 	Directory       string
+	Progress        func(domain.CloneProgress)
 }
 
 type CloneResult struct {
@@ -129,10 +142,15 @@ func (r *Repository) Clone(ctx context.Context, options CloneOptions) (CloneResu
 		return CloneResult{}, domain.ResourceError(domain.ErrorCodeInternal, op, destination, "record clone destination ownership", err)
 	}
 
+	args := []string{"clone"}
+	if options.Progress != nil {
+		args = append(args, "--progress")
+	}
 	output, err := r.runner.Run(ctx, Command{
 		Directory: options.ParentDirectory,
 		Name:      r.executable(options.ParentDirectory),
-		Args:      []string{"clone", "--", options.URL, directory},
+		Args:      append(args, "--", options.URL, directory),
+		Progress:  options.Progress,
 	})
 	if err != nil {
 		cloneErr := commandError(ctx, op, destination, "clone repository", output, err)
