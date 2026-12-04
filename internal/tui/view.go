@@ -462,12 +462,8 @@ func (m Model) overlayView() string {
 }
 
 func (m Model) cloneDialogView(width int) (title, body string) {
-	if finished := m.clone.finished; finished != nil {
-		if finished.err != nil {
-			detail := strings.Join(strings.Fields(ansi.Strip(finished.err.Error())), " ")
-			return "Clone failed", errorStyle.Render(truncate(detail, width*4)) + "\n\n" + dimStyle.Render("esc return to dashboard")
-		}
-		return "Clone complete", truncate("Cloned "+finished.result.Project.Name, width) + "\n\n" + dimStyle.Render("enter open   esc stay on dashboard")
+	if m.operation == "" {
+		return "Clone failed", errorStyle.Render(truncate(m.clone.err, width*4)) + "\n\n" + dimStyle.Render("esc return to dashboard")
 	}
 	if progress := m.clone.progress; progress.Stage != "" {
 		body = progress.Stage + "..."

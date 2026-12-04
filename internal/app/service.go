@@ -411,6 +411,9 @@ func (s *Service) CloneProject(ctx context.Context, request domain.CloneRequest)
 	}
 	result := domain.CloneResult{Project: created}
 	if request.OpenOnFinish {
+		if request.Progress != nil {
+			request.Progress(domain.CloneProgress{Stage: "Opening project", Percent: -1})
+		}
 		opened, err := s.openResolved(ctx, created, request.Profile, false, false, false)
 		if err != nil {
 			return domain.CloneResult{}, err
@@ -496,7 +499,7 @@ func (s *Service) OpenProject(ctx context.Context, request domain.OpenProjectReq
 	if err != nil {
 		return domain.OpenProjectResult{}, err
 	}
-	return s.openResolved(ctx, project, request.Profile, request.NewInstance, request.DeferSelection, !request.SkipRepositoryUpdate)
+	return s.openResolved(ctx, project, request.Profile, request.NewInstance, request.DeferSelection, true)
 }
 
 func (s *Service) openResolved(ctx context.Context, project domain.Project, profile string, newInstance, deferSelection, allowPull bool) (domain.OpenProjectResult, error) {

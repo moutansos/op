@@ -37,11 +37,11 @@ type fakeService struct {
 	actionReq   domain.RunProjectActionRequest
 	worktreeReq domain.CreateWorktreeRequest
 
-	listErr     error
-	openErr     error
-	cloneReport *domain.CloneProgress
-	actionErr   error
-	worktreeErr error
+	listErr      error
+	openErr      error
+	cloneReports []domain.CloneProgress
+	actionErr    error
+	worktreeErr  error
 
 	listDeadline time.Time
 	tmux         domain.TmuxSnapshot
@@ -82,8 +82,10 @@ func (f *fakeService) CreateProject(_ context.Context, request domain.CreateProj
 func (f *fakeService) CloneProject(_ context.Context, request domain.CloneRequest) (domain.CloneResult, error) {
 	f.cloneCalls++
 	f.cloneReq = request
-	if f.cloneReport != nil && request.Progress != nil {
-		request.Progress(*f.cloneReport)
+	if request.Progress != nil {
+		for _, progress := range f.cloneReports {
+			request.Progress(progress)
+		}
 	}
 	return domain.CloneResult{Project: domain.Project{ID: "clone", Name: "clone"}}, nil
 }
@@ -931,8 +933,11 @@ func TestCreateAndOpenerFormsScheduleCommands(t *testing.T) {
 	}
 }
 
-func TestCloneShowsProgressAndWaitsForExplicitOpen(t *testing.T) {
-	service := &fakeService{cloneReport: &domain.CloneProgress{Stage: "Receiving objects", Percent: 50}}
+func TestCloneStaysOnProgressScreenUntilAutomaticallyOpened(t *testing.T) {
+	service := &fakeService{cloneReports: []domain.CloneProgress{
+		{Stage: "Receiving objects", Percent: 25},
+		{Stage: "Receiving objects", Percent: 50},
+	}}
 	model := testModel(service)
 	t.Cleanup(model.cancel)
 	model = loadProjectsForTest(model, domain.Project{ID: "existing", Name: "existing"})
@@ -940,7 +945,6 @@ func TestCloneShowsProgressAndWaitsForExplicitOpen(t *testing.T) {
 	model.inputs[0].SetValue("https://user:secret@example.test/repo.git")
 	model.inputs[1].SetValue("repo-dir")
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	escape := tea.KeyMsg{Type: tea.KeyEsc}
 	model, cmd := updateTestModelWithCmd(model, enter)
 	if service.cloneCalls != 0 || cmd == nil {
 		t.Fatal("clone form did not defer service I/O to a command")
@@ -957,31 +961,36 @@ func TestCloneShowsProgressAndWaitsForExplicitOpen(t *testing.T) {
 		t.Fatal("expected clone and progress commands")
 	}
 	finished := make(chan tea.Msg, 1)
-	progress := make(chan tea.Msg, 1)
 	go func() { finished <- commands[0]() }()
-	go func() { progress <- commands[1]() }()
-	model = updateTestModel(model, receive(t, progress))
+	// The clone must be able to finish without waiting for the UI to read progress.
+	result := receive(t, finished)
+	model = updateTestModel(model, commands[1]())
 	model = updateTestModel(model, statsLoadedMsg{err: errors.New("refresh failed")})
 	if view := model.View(); !strings.Contains(view, "Receiving objects") || !strings.Contains(view, "[==========----------] 50%") || strings.Contains(view, "refresh failed") {
 		t.Fatalf("clone progress view:\n%s", view)
 	}
-	model = updateTestModel(model, receive(t, finished))
-	if service.cloneReq.Directory != "repo-dir" || service.cloneReq.OpenOnFinish || service.openCalls != 0 {
+	if service.cloneReq.Directory != "repo-dir" || !service.cloneReq.OpenOnFinish || service.cloneReq.Profile != "default-profile" || service.openCalls != 0 {
 		t.Fatalf("clone request = %#v, unexpected open calls = %d", service.cloneReq, service.openCalls)
 	}
-	if view := model.View(); !strings.Contains(view, "Cloned clone") || !strings.Contains(view, "enter open") {
+	model = updateTestModel(model, result)
+	if view := model.View(); model.overlay != noOverlay || !strings.Contains(view, "Cloned clone") {
 		t.Fatalf("clone completion view:\n%s", view)
 	}
-	if dismissed, cmd := updateTestModelWithCmd(model, escape); cmd != nil || dismissed.overlay != noOverlay || service.openCalls != 0 {
-		t.Fatal("Escape did not return to the dashboard without opening the clone")
+}
+
+func TestCloneFailureRedactsCredentialsBeforeDisplaying(t *testing.T) {
+	model := testModel(&fakeService{})
+	t.Cleanup(model.cancel)
+	updated, _ := model.startClone("https://example.test/repo.git", "")
+	model = updated.(Model)
+	err := errors.New("git: could not read https://user:secret@word@example.test/repo.git")
+	model = updateTestModel(model, cloneFinishedMsg{err: err})
+	if view := model.View(); !strings.Contains(view, "https://[REDACTED]@example.test/repo.git") || strings.Contains(view, "secret") {
+		t.Fatalf("clone failure view:\n%s", view)
 	}
-	model, cmd = updateTestModelWithCmd(model, enter)
-	if cmd == nil || service.openCalls != 0 {
-		t.Fatal("Enter did not defer the explicit open to a command")
-	}
-	want := domain.OpenProjectRequest{ProjectID: "clone", Profile: "default-profile", SkipRepositoryUpdate: true}
-	if _, ok := cmd().(openFinishedMsg); !ok || service.openCalls != 1 || service.openReq != want {
-		t.Fatalf("open request = %#v, calls = %d", service.openReq, service.openCalls)
+	model = updateTestModel(model, tea.KeyMsg{Type: tea.KeyEsc})
+	if view := model.View(); !strings.Contains(view, "Actions / Status") || strings.Contains(view, "secret") {
+		t.Fatalf("dashboard after dismissing clone failure:\n%s", view)
 	}
 }
 

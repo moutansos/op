@@ -135,7 +135,8 @@ func (m Model) selectPaneCmd(paneID string) tea.Cmd {
 	}
 }
 
-func (m Model) openProjectCmd(request domain.OpenProjectRequest) tea.Cmd {
+func (m Model) openProjectCmd(projectID, profile string) tea.Cmd {
+	request := domain.OpenProjectRequest{ProjectID: projectID, Profile: profile}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, m.options.OperationTimeout)
 		defer cancel()
@@ -205,18 +206,25 @@ func (m Model) createProjectCmd(name string) tea.Cmd {
 	}
 }
 
-func (m Model) cloneProjectCmd(url, directory string, updates chan<- domain.CloneProgress) tea.Cmd {
+func (m Model) cloneProjectCmd(url, directory string, updates chan domain.CloneProgress) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, m.options.OperationTimeout)
 		defer cancel()
 		defer close(updates)
 		request := domain.CloneRequest{
-			URL:       url,
-			Directory: directory,
+			URL:          url,
+			Directory:    directory,
+			OpenOnFinish: true,
+			Profile:      m.options.DefaultProfile,
 			Progress: func(progress domain.CloneProgress) {
+				// Replace any unread update. Rendering must not delay Git's output.
+				select {
+				case <-updates:
+				default:
+				}
 				select {
 				case updates <- progress:
-				case <-ctx.Done():
+				default:
 				}
 			},
 		}

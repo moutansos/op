@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/moutansos/op/internal/domain"
 	gitrepo "github.com/moutansos/op/internal/git"
 )
@@ -47,7 +48,7 @@ type cloneDialog struct {
 	name     string
 	updates  <-chan domain.CloneProgress
 	progress domain.CloneProgress
-	finished *cloneFinishedMsg
+	err      string
 }
 
 // Model is the root Bubble Tea dashboard model.
@@ -337,12 +338,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case cloneFinishedMsg:
 		m.operation = ""
-		m.clone.updates = nil
-		m.clone.finished = &msg
+		m.clone = cloneDialog{}
 		if msg.err != nil {
-			m.setError("Clone failed", msg.err)
+			detail := domain.RedactURLUserInfo(ansi.Strip(msg.err.Error()))
+			m.clone.err = strings.Join(strings.Fields(detail), " ")
+			m.status, m.statusErr = "Clone failed: "+m.clone.err, true
 			return m, nil
 		}
+		m.overlay = noOverlay
 		m.setStatus("Cloned " + msg.result.Project.Name)
 		return m, m.refreshAfterMutation(true)
 
@@ -365,7 +368,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.quit()
 	}
 	if m.overlay == cloneProgressOverlay {
-		return m.updateCloneDialog(key)
+		if m.operation == "" && key.String() == "esc" {
+			m.overlay = noOverlay
+			m.clone = cloneDialog{}
+		}
+		return m, nil
 	}
 	if m.overlay == createOverlay || m.overlay == cloneOverlay || m.overlay == worktreeOverlay {
 		return m.updateForm(key)
@@ -545,7 +552,7 @@ func (m Model) startOpen() (tea.Model, tea.Cmd) {
 	m.finishProjectSelection(projectID, true)
 	m.operation = "open"
 	m.setStatus("Opening " + project.Name + "...")
-	return m, m.openProjectCmd(domain.OpenProjectRequest{ProjectID: projectID, Profile: m.options.DefaultProfile})
+	return m, m.openProjectCmd(projectID, m.options.DefaultProfile)
 }
 
 func (m Model) updateOpeners(key tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -573,7 +580,7 @@ func (m Model) updateOpeners(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.overlay = noOverlay
 		m.operation = "open"
 		m.setStatus("Opening " + project.Name + " with " + opener.Name + "...")
-		return m, m.openProjectCmd(domain.OpenProjectRequest{ProjectID: project.ID, Profile: opener.ID})
+		return m, m.openProjectCmd(project.ID, opener.ID)
 	}
 	return m, nil
 }
@@ -663,36 +670,11 @@ func (m Model) startClone(url, directory string) (tea.Model, tea.Cmd) {
 	if name == "" {
 		name, _ = gitrepo.CloneDirectoryName(url)
 	}
-	updates := make(chan domain.CloneProgress)
+	updates := make(chan domain.CloneProgress, 1)
 	m.clone = cloneDialog{name: name, updates: updates}
 	m.overlay = cloneProgressOverlay
 	m.operation = "clone"
 	return m, tea.Batch(m.cloneProjectCmd(url, directory, updates), m.waitForCloneProgressCmd(updates))
-}
-
-func (m Model) updateCloneDialog(key tea.KeyMsg) (tea.Model, tea.Cmd) {
-	finished := m.clone.finished
-	if finished == nil {
-		return m, nil
-	}
-	switch key.String() {
-	case "esc":
-		m.overlay = noOverlay
-		m.clone = cloneDialog{}
-	case "enter":
-		if finished.err != nil {
-			return m, nil
-		}
-		project := finished.result.Project
-		m.overlay = noOverlay
-		m.clone = cloneDialog{}
-		m.operation = "open"
-		m.setStatus("Opening " + project.Name + "...")
-		return m, m.openProjectCmd(domain.OpenProjectRequest{
-			ProjectID: project.ID, Profile: m.options.DefaultProfile, SkipRepositoryUpdate: true,
-		})
-	}
-	return m, nil
 }
 
 func (m *Model) closeForm() {

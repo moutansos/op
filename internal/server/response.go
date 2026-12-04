@@ -53,7 +53,6 @@ func statusForError(err error) int {
 }
 
 var (
-	urlUserInfoPattern         = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@`)
 	bearerPattern              = regexp.MustCompile(`(?i)(bearer\s+)([^\s,;]+)`)
 	authorizationBearerPattern = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+`)
 	basicPattern               = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*basic\s+)[^\s,;]+`)
@@ -95,7 +94,7 @@ func defaultErrorMessage(code domain.ErrorCode) string {
 }
 
 func redact(value string) string {
-	value = urlUserInfoPattern.ReplaceAllString(value, `${1}[REDACTED]@`)
+	value = domain.RedactURLUserInfo(value)
 	value = authorizationBearerPattern.ReplaceAllString(value, `${1}[REDACTED]`)
 	value = bearerPattern.ReplaceAllStringFunc(value, func(match string) string {
 		parts := bearerPattern.FindStringSubmatch(match)

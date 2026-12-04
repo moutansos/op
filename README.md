@@ -244,8 +244,8 @@ project. Dashboard `enter` and `a` choose how the project should open; the targe
 `nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and custom
 commands. All but `choose-another-project` act on the current project. `choose-another-project` opens the project catalog
 and then that project's action menu, without offering another project switch.
-Create and worktree forms open their result using the configured default profile. After a clone,
-press `enter` to open the repository with that profile or `esc` to stay on the dashboard.
+Create, clone, and worktree forms open their result using the configured default profile. The clone
+screen stays visible until the repository is ready to open.
 
 ## Pull Request Viewer
 

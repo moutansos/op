@@ -48,7 +48,8 @@ func (execCommandRunner) Run(ctx context.Context, command Command) ([]byte, erro
 	if command.Progress == nil {
 		return cmd.CombinedOutput()
 	}
-	// Git localizes its progress labels. Keep the labels stable for parsing.
+	// Git localizes its progress labels. os/exec uses the last value for a
+	// duplicate key, so this overrides any inherited LC_ALL.
 	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
 	var stdout bytes.Buffer
 	progress := &cloneProgressWriter{report: command.Progress}

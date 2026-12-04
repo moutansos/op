@@ -202,7 +202,7 @@ func TestQuitCancelsPendingMutationCommands(t *testing.T) {
 		{
 			name: "clone",
 			command: func(model Model) tea.Cmd {
-				return model.cloneProjectCmd("https://example.test/repo.git", "", make(chan domain.CloneProgress))
+				return model.cloneProjectCmd("https://example.test/repo.git", "", make(chan domain.CloneProgress, 1))
 			},
 		},
 		{
@@ -210,10 +210,8 @@ func TestQuitCancelsPendingMutationCommands(t *testing.T) {
 			command: func(model Model) tea.Cmd { return model.createWorktreeCmd("project", "feature/test", "") },
 		},
 		{
-			name: "open",
-			command: func(model Model) tea.Cmd {
-				return model.openProjectCmd(domain.OpenProjectRequest{ProjectID: "project", Profile: model.options.DefaultProfile})
-			},
+			name:    "open",
+			command: func(model Model) tea.Cmd { return model.openProjectCmd("project", model.options.DefaultProfile) },
 		},
 		{
 			name:    "action",
