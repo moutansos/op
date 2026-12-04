@@ -52,6 +52,14 @@ type CloneRequest struct {
 	Directory    string `json:"directory,omitempty"`
 	OpenOnFinish bool   `json:"openOnFinish,omitempty"`
 	Profile      string `json:"profile,omitempty"`
+	// Progress receives updates synchronously, when available, and must return promptly.
+	Progress func(CloneProgress) `json:"-"`
+}
+
+// CloneProgress describes the current stage rather than the overall clone.
+type CloneProgress struct {
+	Stage   string
+	Percent int // 0–100, or -1 when the stage has no percentage.
 }
 
 type CreateWorktreeRequest struct {

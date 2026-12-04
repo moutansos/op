@@ -55,6 +55,11 @@ type cloneFinishedMsg struct {
 	err    error
 }
 
+type cloneProgressMsg struct {
+	updates  <-chan domain.CloneProgress
+	progress domain.CloneProgress
+}
+
 type worktreeFinishedMsg struct {
 	result domain.CreateWorktreeResult
 	err    error
@@ -201,18 +206,43 @@ func (m Model) createProjectCmd(name string) tea.Cmd {
 	}
 }
 
-func (m Model) cloneProjectCmd(url, directory string) tea.Cmd {
-	request := domain.CloneRequest{
-		URL:          url,
-		Directory:    directory,
-		OpenOnFinish: true,
-		Profile:      m.options.DefaultProfile,
-	}
+func (m Model) cloneProjectCmd(url, directory string, updates chan domain.CloneProgress) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, m.options.OperationTimeout)
 		defer cancel()
+		defer close(updates)
+		request := domain.CloneRequest{
+			URL:          url,
+			Directory:    directory,
+			OpenOnFinish: true,
+			Profile:      m.options.DefaultProfile,
+			Progress: func(progress domain.CloneProgress) {
+				// Replace any unread update. Rendering must not delay Git's output.
+				select {
+				case <-updates:
+				default:
+				}
+				select {
+				case updates <- progress:
+				default:
+				}
+			},
+		}
 		result, err := m.service.CloneProject(ctx, request)
 		return cloneFinishedMsg{result: result, err: err}
+	}
+}
+
+func (m Model) waitForCloneProgressCmd(updates <-chan domain.CloneProgress) tea.Cmd {
+	return func() tea.Msg {
+		select {
+		case progress, ok := <-updates:
+			if ok {
+				return cloneProgressMsg{updates: updates, progress: progress}
+			}
+		case <-m.ctx.Done():
+		}
+		return nil
 	}
 }
 

@@ -3,7 +3,15 @@ package domain
 import (
 	"context"
 	"errors"
+	"regexp"
 )
+
+var urlUserInfoPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s]+@`)
+
+// RedactURLUserInfo removes credentials from URLs embedded in error details.
+func RedactURLUserInfo(detail string) string {
+	return urlUserInfoPattern.ReplaceAllString(detail, `${1}[REDACTED]@`)
+}
 
 // ErrorCode is stable across CLI, TUI, and HTTP error presentation.
 type ErrorCode string

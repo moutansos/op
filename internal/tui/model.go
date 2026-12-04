@@ -9,7 +9,9 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/moutansos/op/internal/domain"
+	gitrepo "github.com/moutansos/op/internal/git"
 )
 
 const (
@@ -38,8 +40,16 @@ const (
 	openersOverlay
 	createOverlay
 	cloneOverlay
+	cloneProgressOverlay
 	worktreeOverlay
 )
+
+type cloneDialog struct {
+	name     string
+	updates  <-chan domain.CloneProgress
+	progress domain.CloneProgress
+	err      string
+}
 
 // Model is the root Bubble Tea dashboard model.
 type Model struct {
@@ -59,6 +69,7 @@ type Model struct {
 	openerIndex       int
 	inputIndex        int
 	worktreeProjectID string
+	clone             cloneDialog
 
 	operation string
 	status    string
@@ -318,12 +329,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setStatus("Created " + msg.result.Project.Name)
 		return m, m.refreshAfterMutation(true)
 
-	case cloneFinishedMsg:
-		m.operation = ""
-		if msg.err != nil {
-			m.setError("Clone failed", msg.err)
+	case cloneProgressMsg:
+		if m.clone.updates != msg.updates {
 			return m, nil
 		}
+		m.clone.progress = msg.progress
+		return m, m.waitForCloneProgressCmd(msg.updates)
+
+	case cloneFinishedMsg:
+		m.operation = ""
+		m.clone = cloneDialog{}
+		if msg.err != nil {
+			detail := domain.RedactURLUserInfo(ansi.Strip(msg.err.Error()))
+			m.clone.err = strings.Join(strings.Fields(detail), " ")
+			m.status, m.statusErr = "Clone failed: "+m.clone.err, true
+			return m, nil
+		}
+		m.overlay = noOverlay
 		m.setStatus("Cloned " + msg.result.Project.Name)
 		return m, m.refreshAfterMutation(true)
 
@@ -344,6 +366,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if key.String() == "ctrl+c" {
 		return m.quit()
+	}
+	if m.overlay == cloneProgressOverlay {
+		if m.operation == "" && key.String() == "esc" {
+			m.overlay = noOverlay
+			m.clone = cloneDialog{}
+		}
+		return m, nil
 	}
 	if m.overlay == createOverlay || m.overlay == cloneOverlay || m.overlay == worktreeOverlay {
 		return m.updateForm(key)
@@ -628,14 +657,24 @@ func (m Model) updateForm(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStatus("Creating worktree for " + value + "...")
 			return m, m.createWorktreeCmd(projectID, value, directory)
 		}
-		m.operation = "clone"
-		m.setStatus("Cloning repository...")
-		return m, m.cloneProjectCmd(value, directory)
+		return m.startClone(value, directory)
 	}
 
 	var cmd tea.Cmd
 	m.inputs[m.inputIndex], cmd = m.inputs[m.inputIndex].Update(key)
 	return m, cmd
+}
+
+func (m Model) startClone(url, directory string) (tea.Model, tea.Cmd) {
+	name := directory
+	if name == "" {
+		name, _ = gitrepo.CloneDirectoryName(url)
+	}
+	updates := make(chan domain.CloneProgress, 1)
+	m.clone = cloneDialog{name: name, updates: updates}
+	m.overlay = cloneProgressOverlay
+	m.operation = "clone"
+	return m, tea.Batch(m.cloneProjectCmd(url, directory, updates), m.waitForCloneProgressCmd(updates))
 }
 
 func (m *Model) closeForm() {

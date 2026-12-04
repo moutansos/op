@@ -36,27 +36,25 @@ func (m Model) View() string {
 			Align(lipgloss.Center, lipgloss.Center).
 			Render(fmt.Sprintf("op dashboard needs at least %dx%d\ncurrent terminal: %dx%d", minimumWidth, minimumHeight, m.width, m.height))
 	}
-
-	var dashboard string
-	switch {
-	case m.height < 26:
-		dashboard = m.tabbedView()
-	case m.width >= columnsWidth:
-		dashboard = m.columnsView()
-	case m.width >= wideWidth:
-		dashboard = m.wideView()
-	case m.width >= narrowWidth:
-		dashboard = m.stackedView()
-	default:
-		dashboard = m.tabbedView()
-	}
 	if m.overlay != noOverlay {
-		return m.overlayView(dashboard)
+		return m.overlayView()
 	}
 	if m.operation == "open" {
 		return m.openingView()
 	}
-	return dashboard
+
+	switch {
+	case m.height < 26:
+		return m.tabbedView()
+	case m.width >= columnsWidth:
+		return m.columnsView()
+	case m.width >= wideWidth:
+		return m.wideView()
+	case m.width >= narrowWidth:
+		return m.stackedView()
+	default:
+		return m.tabbedView()
+	}
 }
 
 func (m Model) openingView() string {
@@ -427,8 +425,9 @@ func formatPercent(used, total uint64) string {
 	return fmt.Sprintf("%.0f%%", float64(used)/float64(total)*100)
 }
 
-func (m Model) overlayView(_ string) string {
+func (m Model) overlayView() string {
 	var title, body string
+	overlayWidth := min(max(38, m.width/2), m.width-6)
 	switch m.overlay {
 	case openersOverlay:
 		title = "Open Project With"
@@ -448,17 +447,39 @@ func (m Model) overlayView(_ string) string {
 	case cloneOverlay:
 		title = "Clone Repository"
 		body = m.formView()
+	case cloneProgressOverlay:
+		title, body = m.cloneDialogView(overlayWidth - 4)
 	case worktreeOverlay:
 		title = "Create Worktree"
 		body = m.formView()
 	}
 
-	overlayWidth := min(max(38, m.width/2), m.width-6)
 	box := renderPanel(title, body, overlayWidth, 0, true, nil)
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box,
 		lipgloss.WithWhitespaceChars("·"),
 		lipgloss.WithWhitespaceForeground(lipgloss.AdaptiveColor{Light: "#D4E3D8", Dark: "#303E34"}),
 	)
+}
+
+func (m Model) cloneDialogView(width int) (title, body string) {
+	if m.operation == "" {
+		return "Clone failed", errorStyle.Render(truncate(m.clone.err, width*4)) + "\n\n" + dimStyle.Render("esc return to dashboard")
+	}
+	if progress := m.clone.progress; progress.Stage != "" {
+		body = progress.Stage + "..."
+		if progress.Percent >= 0 {
+			const barWidth = 20
+			percent := min(100, progress.Percent)
+			filled := barWidth * percent / 100
+			body += fmt.Sprintf("\n[%s%s] %d%%", strings.Repeat("=", filled), strings.Repeat("-", barWidth-filled), percent)
+		}
+	} else {
+		body = "Cloning repository..."
+	}
+	if name := m.clone.name; name != "" {
+		body = truncate(strings.Join(strings.Fields(ansi.Strip(name)), " "), width) + "\n\n" + body
+	}
+	return "Cloning Repository", body
 }
 
 func (m Model) formView() string {

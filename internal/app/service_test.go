@@ -95,8 +95,14 @@ func TestCloneProjectClonesDirectlyToValidatedFinalDestination(t *testing.T) {
 	tmux := &fakeTmux{}
 	service := newTestService(t, testConfig(), dependencies(catalog, repository, &fakeLauncher{}, tmux, &fakeStats{}))
 
+	openingReported := false
 	result, err := service.CloneProject(context.Background(), domain.CloneRequest{
 		URL: "https://example.com/org/repo.git", OpenOnFinish: true, Profile: "default",
+		Progress: func(progress domain.CloneProgress) {
+			if progress.Stage == "Opening project" && progress.Percent == -1 && len(tmux.openRequests) == 0 {
+				openingReported = true
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("CloneProject() error = %v", err)
@@ -113,6 +119,9 @@ func TestCloneProjectClonesDirectlyToValidatedFinalDestination(t *testing.T) {
 	}
 	if result.Project.ID != cloned.ID || result.Open == nil || tmux.openRequests[0].Profile != "default" {
 		t.Fatalf("CloneProject() = %+v; tmux request = %+v", result, tmux.openRequests[0])
+	}
+	if !openingReported {
+		t.Fatal("no progress update before opening the cloned project")
 	}
 }
 
