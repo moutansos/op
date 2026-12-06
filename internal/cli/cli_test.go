@@ -559,6 +559,52 @@ func TestTargetedActionSelectorIncludesConfiguredActionsAndGatesGUIAction(t *tes
 	}
 }
 
+func TestHerdrWorkspaceMenuOmitsShellAndSessionOpeners(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.guiEditors = true
+	runtime.projectOpeners = testOpeners()
+	runtime.customCommands = []config.CustomCommand{{Name: "opencode2", Command: "opencode2"}}
+	runtime.selectedAction = ""
+	runtime.lookup["HERDR_WORKSPACE_ID"] = "w1"
+	project := domain.Project{ID: "p1", Name: "alpha", Path: "/repos/alpha", GitState: domain.GitStateClean}
+	runtime.service.current = project
+	runtime.service.currentFound = true
+	runtime.service.projects = []domain.Project{project, {ID: "p2", Name: "beta", Path: "/repos/beta"}}
+	runtime.selectedProject = "p2"
+	runtime.actionSelections = []string{"choose-another-project", ""}
+
+	if code := Run(context.Background(), nil, runtime.options()); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+	}
+	for index, menu := range runtime.selectorActionSets {
+		var ids []string
+		for _, action := range menu {
+			ids = append(ids, action.ID)
+			if action.ID == "shell" || action.ID == "code" || strings.HasPrefix(action.ID, "open-in-session:") {
+				t.Errorf("menu %d included %q, which leaves the Herdr workspace", index, action.ID)
+			}
+		}
+		if index == 0 {
+			if want := []string{"nvim", "pull-requests", "choose-another-project", "opencode2"}; !slices.Equal(ids, want) {
+				t.Fatalf("current menu = %v, want %v", ids, want)
+			}
+		}
+	}
+	if len(runtime.selectorActionSets) != 2 {
+		t.Fatalf("menus = %d, want the current project and the chosen project", len(runtime.selectorActionSets))
+	}
+	second := make([]string, len(runtime.selectorActionSets[1]))
+	for index, action := range runtime.selectorActionSets[1] {
+		second[index] = action.ID
+	}
+	if want := []string{"nvim", "pull-requests", "opencode2"}; !slices.Equal(second, want) {
+		t.Fatalf("chosen project menu = %v, want %v", second, want)
+	}
+	if runtime.service.actionCalls != 0 || runtime.service.openRequest.ProjectID != "" || runtime.service.attachCalls != 0 {
+		t.Fatalf("canceled menu dispatched: actions=%d open=%+v attach=%d", runtime.service.actionCalls, runtime.service.openRequest, runtime.service.attachCalls)
+	}
+}
+
 func TestChooseAnotherProjectOpensThatProjectsActionMenu(t *testing.T) {
 	runtime := newTestRuntime()
 	runtime.lookup["TMUX"] = "inside"

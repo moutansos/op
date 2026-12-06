@@ -177,7 +177,10 @@ Each item is labeled with where it runs.
 When plain `op` is run inside a project window, it first resolves the `@op-project-id` window tag,
 then falls back to an exact project/window-name match. It opens an in-process fuzzy selector for
 `nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `choose-another-project`, and configured
-custom actions. Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
+custom actions. Inside a Herdr workspace the same selector drops `cd-here`, `vs-code`, and the
+session openers: the workspace is already the project, and those actions would open a shell or
+leave Herdr for tmux or another application. A Herdr workspace is a single editor pane for the
+same reason; it does not get the preferred-shell pane a tmux project window has. Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
 `esc`/`ctrl+c` cancels. The selector uses Bubble Tea/Bubbles, invokes no external `fzf`, and restores
 the terminal before starting the selected action. `choose-another-project` opens the project catalog
 and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`,

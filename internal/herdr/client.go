@@ -94,6 +94,24 @@ func (c Client) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
 	return workspaces, nil
 }
 
+// WorkspaceByID returns the workspace with id. The second result is false when
+// no workspace has that id, which happens for a pane whose workspace was closed.
+func (c Client) WorkspaceByID(ctx context.Context, id string) (Workspace, bool, error) {
+	if id == "" {
+		return Workspace{}, false, nil
+	}
+	workspaces, err := c.ListWorkspaces(ctx)
+	if err != nil {
+		return Workspace{}, false, err
+	}
+	for _, workspace := range workspaces {
+		if workspace.ID == id {
+			return workspace, true, nil
+		}
+	}
+	return Workspace{}, false, nil
+}
+
 // CreateWorkspace opens a workspace rooted at directory and records which
 // project and opener it belongs to, so a later open can reuse it.
 func (c Client) CreateWorkspace(ctx context.Context, directory, label, projectID, profile string) (Workspace, error) {

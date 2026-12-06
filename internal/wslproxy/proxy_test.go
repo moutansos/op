@@ -119,7 +119,7 @@ func TestRunPlansDelegationWithoutReencodingArguments(t *testing.T) {
 	if strings.Contains(invocation.Executable, "attacker") {
 		t.Fatalf("mutable SystemRoot influenced executable: %q", invocation.Executable)
 	}
-	if got := environmentValue(invocation.Env, "WSLENV"); got != "EXISTING/p:OP_API_TOKEN/u:OP_REMOTE_URL/u:OP_WSL_PROXY_ACTIVE/u:TMUX/u:TMUX_PANE/u" {
+	if got := environmentValue(invocation.Env, "WSLENV"); got != "EXISTING/p:OP_API_TOKEN/u:OP_REMOTE_URL/u:OP_WSL_PROXY_ACTIVE/u:TMUX/u:TMUX_PANE/u:HERDR_WORKSPACE_ID/u:HERDR_PANE_ID/u" {
 		t.Fatalf("WSLENV = %q", got)
 	}
 	if got := environmentValue(invocation.Env, "OP_WSL_PROXY_ACTIVE"); got != "1" {
@@ -343,7 +343,7 @@ func TestTranslateConfigArgs(t *testing.T) {
 
 func TestNormalizeWSLEnvReplacesOwnedModifiersAndPreservesOthers(t *testing.T) {
 	input := "KEEP/p:OP_API_TOKEN/p:Other/l:op_remote_url/u:OP_WSL_PROXY_ACTIVE:KEEP_TWO/w:OP_API_TOKEN/w:TMUX:TMUX_PANE/w"
-	want := "KEEP/p:Other/l:KEEP_TWO/w:OP_API_TOKEN/u:OP_REMOTE_URL/u:OP_WSL_PROXY_ACTIVE/u:TMUX/u:TMUX_PANE/u"
+	want := "KEEP/p:Other/l:KEEP_TWO/w:OP_API_TOKEN/u:OP_REMOTE_URL/u:OP_WSL_PROXY_ACTIVE/u:TMUX/u:TMUX_PANE/u:HERDR_WORKSPACE_ID/u:HERDR_PANE_ID/u"
 	if got := normalizeWSLEnv(input); got != want {
 		t.Fatalf("normalizeWSLEnv() = %q, want %q", got, want)
 	}

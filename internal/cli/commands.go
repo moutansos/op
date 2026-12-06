@@ -72,16 +72,25 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 }
 
 func (r *runner) runDefault(ctx context.Context) error {
-	service, err := r.getService(ctx, "git", "tmux")
+	// Herdr sets HERDR_WORKSPACE_ID in every pane, and there is no tmux there.
+	inWorkspace := r.options.LookupEnv("TMUX") != "" || r.options.LookupEnv("HERDR_WORKSPACE_ID") != ""
+	dependencies := []string{"git"}
+	if !inWorkspace || r.options.LookupEnv("TMUX") != "" {
+		dependencies = append(dependencies, "tmux")
+	}
+	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
 		return err
 	}
-	if r.options.LookupEnv("TMUX") != "" && !r.globals.noTarget {
+	if inWorkspace && !r.globals.noTarget {
 		project, found, err := service.ResolveCurrentProject(ctx)
 		if err != nil {
 			return err
 		}
 		if found {
+			// A Herdr workspace is already the project. Its menu stays inside that
+			// workspace: no shell action, and no opener that leaves for tmux or a
+			// separate application.
 			return r.runProjectMenu(ctx, service, project, true, false)
 		}
 	}
@@ -182,11 +191,14 @@ func (r *runner) chooseAnotherProject(ctx context.Context, service Service) erro
 // adds choose-another-project; includeOpeners appends the configured project
 // openers, which open the project in the managed session instead.
 func (r *runner) runProjectMenu(ctx context.Context, service Service, project domain.Project, allowSwitch, includeOpeners bool) error {
-	actions := []tui.Action{
-		{Name: "nvim", ID: actionpolicy.NvimID},
-		{Name: "cd-here", ID: actionpolicy.ShellID},
+	// Inside Herdr the workspace is the project, so a shell in this terminal and
+	// openers that cross into tmux or another application are not offered.
+	inHerdr := r.options.LookupEnv("HERDR_WORKSPACE_ID") != ""
+	actions := []tui.Action{{Name: "nvim", ID: actionpolicy.NvimID}}
+	if !inHerdr {
+		actions = append(actions, tui.Action{Name: "cd-here", ID: actionpolicy.ShellID})
 	}
-	if r.config.Actions.GUIEditors {
+	if r.config.Actions.GUIEditors && !inHerdr {
 		actions = append(actions, tui.Action{Name: "vs-code", ID: actionpolicy.CodeID})
 	}
 	if project.GitState != domain.GitStateNotRepository {
@@ -201,7 +213,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		}
 		actions = append(actions, tui.Action{Name: strings.ToLower(command.Name), ID: command.Name})
 	}
-	if includeOpeners {
+	if includeOpeners && !inHerdr {
 		for index := range actions {
 			actions[index].Description = "runs in this terminal"
 		}

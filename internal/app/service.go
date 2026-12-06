@@ -587,9 +587,8 @@ func (s *Service) ensureHerdrDashboard(ctx context.Context) error {
 }
 
 // openInHerdr opens the project in the Windows Herdr session: one workspace per
-// project and opener, with the editor above a shell pane, matching the managed
-// tmux layout. Herdr keeps its own client attached, so op focuses the workspace
-// instead of attaching a terminal.
+// project and opener, with the editor in its pane. Herdr keeps its own client
+// attached, so op focuses the workspace instead of attaching a terminal.
 func (s *Service) openInHerdr(ctx context.Context, project domain.Project, profile, editorCommand string, newInstance, deferFocus bool) (domain.OpenProjectResult, error) {
 	session := herdr.Session{Client: herdr.Client{}}
 	result, err := session.OpenProject(ctx, herdr.OpenProjectRequest{
@@ -793,9 +792,13 @@ func (s *Service) addHerdrAgents(ctx context.Context, stats *domain.StatsSnapsho
 }
 
 // ResolveCurrentProject supports CLI targeting by checking the tmux project tag
-// first and falling back to an exact current-window name.
+// first, then the Herdr workspace op was launched from, and finally an exact
+// current-window name.
 func (s *Service) ResolveCurrentProject(ctx context.Context) (domain.Project, bool, error) {
 	const op = "app.resolve_current_project"
+	if project, found, err := s.projectFromHerdr(ctx); found || err != nil {
+		return project, found, err
+	}
 	id, found, err := s.tmux.CurrentProjectID(ctx)
 	if err != nil {
 		return domain.Project{}, false, typed(ctx, op, domain.ErrorCodeDependency, "read current project tag", err)
@@ -822,6 +825,38 @@ func (s *Service) ResolveCurrentProject(ctx context.Context) (domain.Project, bo
 			return domain.Project{}, false, nil
 		}
 		return domain.Project{}, false, typed(ctx, op, domain.ErrorCodeInternal, "resolve current window name", err)
+	}
+	return project, true, nil
+}
+
+// projectFromHerdr resolves the project for the Herdr workspace op was launched
+// in. HERDR_WORKSPACE_ID is set for every process Herdr starts, and the Windows
+// proxy forwards it into WSL. The workspace records its project when op opened
+// it; a workspace opened by hand falls back to its label matching a project name.
+func (s *Service) projectFromHerdr(ctx context.Context) (domain.Project, bool, error) {
+	workspaceID := os.Getenv("HERDR_WORKSPACE_ID")
+	if workspaceID == "" {
+		return domain.Project{}, false, nil
+	}
+	workspace, found, err := (herdr.Client{}).WorkspaceByID(ctx, workspaceID)
+	if err != nil || !found {
+		return domain.Project{}, false, nil
+	}
+	if workspace.ProjectID != "" {
+		project, err := s.catalog.ResolveByID(ctx, workspace.ProjectID)
+		if err == nil {
+			return project, true, nil
+		}
+		if !domain.IsCode(err, domain.ErrorCodeNotFound) {
+			return domain.Project{}, false, typed(ctx, "app.resolve_current_project", domain.ErrorCodeInternal, "resolve herdr project", err)
+		}
+	}
+	project, err := s.catalog.ResolveByName(ctx, workspace.Label)
+	if err != nil {
+		if domain.IsCode(err, domain.ErrorCodeNotFound) {
+			return domain.Project{}, false, nil
+		}
+		return domain.Project{}, false, typed(ctx, "app.resolve_current_project", domain.ErrorCodeInternal, "resolve herdr workspace label", err)
 	}
 	return project, true, nil
 }

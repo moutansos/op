@@ -27,9 +27,7 @@ func TestOpenProjectCreatesWorkspaceAndReusesIt(t *testing.T) {
 		"workspace list",
 		"workspace create --cwd C:\\repos\\demo --label demo --no-focus",
 		"workspace report-metadata w1 --source op --token op-project=project-1 --token op-profile=herdr",
-		"pane split w1:p1 --direction down --cwd C:\\repos\\demo --ratio 0.75 --no-focus",
 		"pane run w1:p1 nvim .",
-		"pane run w1:p2 pwsh.exe",
 		"workspace focus w1",
 	}; !sameCommands(script.commands, want) {
 		t.Fatalf("commands = %v\nwant %v", script.commands, want)
@@ -50,14 +48,14 @@ func TestOpenProjectCreatesWorkspaceAndReusesIt(t *testing.T) {
 	}
 }
 
-func TestOpenProjectRollsBackWhenSplitFails(t *testing.T) {
-	script := &herdrScript{fail: "pane split"}
+func TestOpenProjectRollsBackWhenEditorFails(t *testing.T) {
+	script := &herdrScript{fail: "pane run"}
 	session := Session{Client: Client{RunCommand: script.run}}
 	_, err := session.OpenProject(context.Background(), OpenProjectRequest{
 		Project: domain.Project{ID: "project-1", Name: "demo", Path: `C:\repos\demo`}, Profile: "herdr", EditorCommand: "nvim .",
 	})
 	if err == nil {
-		t.Fatal("OpenProject() error = nil, want split failure")
+		t.Fatal("OpenProject() error = nil, want editor failure")
 	}
 	if !strings.Contains(script.commands[len(script.commands)-1], "workspace close w1") {
 		t.Fatalf("commands = %v, want a rollback close", script.commands)
@@ -91,6 +89,21 @@ func TestSnapshotListsHerdrAgents(t *testing.T) {
 	}
 	if len(agents) != 1 || agents[0].AgentName != "opencode" || agents[0].Activity != domain.AgentActivityWorking || agents[0].WindowName != "demo" {
 		t.Fatalf("agents = %+v", agents)
+	}
+}
+
+func TestWorkspaceByIDFindsRecordedProject(t *testing.T) {
+	script := &herdrScript{created: true}
+	client := Client{RunCommand: script.run}
+	workspace, found, err := client.WorkspaceByID(context.Background(), "w1")
+	if err != nil || !found {
+		t.Fatalf("WorkspaceByID() = %+v, %v, %v", workspace, found, err)
+	}
+	if workspace.ProjectID != "project-1" || workspace.Label != "demo" {
+		t.Fatalf("workspace = %+v", workspace)
+	}
+	if _, found, err := client.WorkspaceByID(context.Background(), "missing"); err != nil || found {
+		t.Fatalf("missing workspace found = %v, err = %v", found, err)
 	}
 }
 

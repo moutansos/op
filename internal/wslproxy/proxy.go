@@ -199,7 +199,9 @@ func proxyEnvironment(environment []string) []string {
 }
 
 func normalizeWSLEnv(value string) string {
-	owned := []string{"OP_API_TOKEN", "OP_REMOTE_URL", "OP_WSL_PROXY_ACTIVE", "TMUX", "TMUX_PANE"}
+	// HERDR_WORKSPACE_ID and HERDR_PANE_ID tell the Linux op which Herdr workspace
+	// it was launched from, the same way TMUX and TMUX_PANE do for tmux.
+	owned := []string{"OP_API_TOKEN", "OP_REMOTE_URL", "OP_WSL_PROXY_ACTIVE", "TMUX", "TMUX_PANE", "HERDR_WORKSPACE_ID", "HERDR_PANE_ID"}
 	entries := make([]string, 0)
 	if value != "" {
 		for _, entry := range strings.Split(value, ":") {

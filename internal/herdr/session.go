@@ -9,19 +9,14 @@ import (
 	"github.com/moutansos/op/internal/domain"
 )
 
-// DefaultShell is the shell started in the bottom pane of a Herdr workspace.
-// Herdr panes on Windows are Windows terminals, so this is a Windows shell
-// rather than the preferred shell op uses inside WSL tmux.
-const DefaultShell = "pwsh.exe"
-
-// Session manages one Herdr session the way op manages its tmux session: a
-// project opens as a workspace with the editor in the top pane and a shell
-// below it, and opening the project again focuses that workspace.
+// Session manages one Herdr session. A project opens as its own workspace and
+// the editor runs in that workspace's pane. Opening the project again focuses
+// the same workspace. Herdr panes are Windows terminals reached from WSL, so
+// the workspace is not given the extra shell pane a tmux project window has:
+// that shell would be a Windows shell, and actions that need one are not
+// offered from inside Herdr.
 type Session struct {
 	Client Client
-	// Shell is started in the bottom pane. Empty uses DefaultShell; "-" leaves
-	// the pane's own default shell.
-	Shell string
 }
 
 // OpenProjectRequest describes one project to open in the session.
@@ -83,18 +78,8 @@ func (s Session) OpenProject(ctx context.Context, request OpenProjectRequest) (d
 		}
 	}()
 
-	shellPane, err := s.Client.SplitShell(ctx, created.EditorPane, directory)
-	if err != nil {
-		return domain.OpenProjectResult{}, DependencyError(op, "split herdr shell pane", err)
-	}
-	created.ShellPane = shellPane
 	if err := s.Client.Run(ctx, created.EditorPane, request.EditorCommand); err != nil {
 		return domain.OpenProjectResult{}, DependencyError(op, "start editor in herdr", err)
-	}
-	if shell := s.shell(); shell != "" {
-		if err := s.Client.Run(ctx, shellPane, shell); err != nil {
-			return domain.OpenProjectResult{}, DependencyError(op, "start shell in herdr", err)
-		}
 	}
 	if !request.DeferFocus {
 		if err := s.Client.Focus(ctx, created.ID); err != nil {
@@ -103,17 +88,6 @@ func (s Session) OpenProject(ctx context.Context, request OpenProjectRequest) (d
 	}
 	rollback = false
 	return resultOf(request, created, false), nil
-}
-
-func (s Session) shell() string {
-	switch strings.TrimSpace(s.Shell) {
-	case "-":
-		return ""
-	case "":
-		return DefaultShell
-	default:
-		return s.Shell
-	}
 }
 
 func (s Session) find(ctx context.Context, projectID, profile string) (Workspace, bool, error) {
