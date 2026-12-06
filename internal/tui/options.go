@@ -71,7 +71,7 @@ func (o Options) withDefaults() Options {
 func (o Options) projectOpeners() []ProjectOpener {
 	openers := make([]ProjectOpener, 0, len(o.ProjectOpeners))
 	for _, opener := range o.ProjectOpeners {
-		if opener.ID != "" && opener.Name != "" && (opener.Mode == domain.ProjectOpenModeTmux || opener.Mode == domain.ProjectOpenModeGUI) {
+		if opener.ID != "" && opener.Name != "" && (opener.Mode == domain.ProjectOpenModeTmux || opener.Mode == domain.ProjectOpenModeHerdr || opener.Mode == domain.ProjectOpenModeGUI) {
 			openers = append(openers, opener)
 		}
 	}

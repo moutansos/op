@@ -22,12 +22,14 @@ const (
 )
 
 // ProjectOpenMode identifies whether a project profile opens in the managed
-// tmux workspace or in a separate graphical application.
+// tmux workspace, in the managed Herdr session, or in a separate graphical
+// application.
 type ProjectOpenMode string
 
 const (
-	ProjectOpenModeTmux ProjectOpenMode = "tmux"
-	ProjectOpenModeGUI  ProjectOpenMode = "gui"
+	ProjectOpenModeTmux  ProjectOpenMode = "tmux"
+	ProjectOpenModeHerdr ProjectOpenMode = "herdr"
+	ProjectOpenModeGUI   ProjectOpenMode = "gui"
 )
 
 // Project is the stable catalog representation shared by every front end.

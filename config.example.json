@@ -6,7 +6,7 @@
     "dashboardWindow": "op",
     "socket": "",
     "shellPaneRows": 20,
-    "defaultProfile": "nvim"
+    "defaultProfile": "herdr"
   },
   "stats": {
     "refreshInterval": "2s",
@@ -108,6 +108,12 @@
     "guiEditors": false
   },
   "projectOpeners": [
+    {
+      "id": "herdr",
+      "name": "Herdr",
+      "mode": "herdr",
+      "command": "nvim ."
+    },
     {
       "id": "nvim",
       "name": "Neovim in tmux",

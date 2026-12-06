@@ -96,8 +96,8 @@ func validateProjectOpeners(openers []ProjectOpener, defaultProfile string) erro
 		if containsControl(opener.Name) {
 			return invalid(prefix+".name", "must not contain control characters")
 		}
-		if opener.Mode != domain.ProjectOpenModeTmux && opener.Mode != domain.ProjectOpenModeGUI {
-			return invalid(prefix+".mode", "must be tmux or gui")
+		if opener.Mode != domain.ProjectOpenModeTmux && opener.Mode != domain.ProjectOpenModeHerdr && opener.Mode != domain.ProjectOpenModeGUI {
+			return invalid(prefix+".mode", "must be tmux, herdr, or gui")
 		}
 		if strings.TrimSpace(opener.Command) == "" {
 			return invalid(prefix+".command", "must not be empty")

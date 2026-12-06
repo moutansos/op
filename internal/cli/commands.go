@@ -17,6 +17,7 @@ import (
 	actionpolicy "github.com/moutansos/op/internal/action"
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/notify"
 	"github.com/moutansos/op/internal/serveproc"
 	"github.com/moutansos/op/internal/server"
@@ -114,8 +115,12 @@ func (r *runner) openInSession(ctx context.Context, service Service, project dom
 		return err
 	}
 	r.writeOpenWarnings(result)
-	if result.Mode == domain.ProjectOpenModeGUI {
+	switch result.Mode {
+	case domain.ProjectOpenModeGUI:
 		fmt.Fprintf(r.options.Stdout, "Opened %s with %s.\n", result.Project.Name, result.Profile)
+		return nil
+	case domain.ProjectOpenModeHerdr:
+		fmt.Fprintf(r.options.Stdout, "Opened %s in Herdr workspace %s.\n", result.Project.Name, result.Window.Name)
 		return nil
 	}
 	return service.AttachOrSwitchTo(ctx, result.Window.ID)
@@ -139,8 +144,11 @@ func (r *runner) sessionOpenerActions() []tui.Action {
 	actions := make([]tui.Action, 0, len(ordered))
 	for _, opener := range ordered {
 		description := fmt.Sprintf("opens in tmux session %q", r.config.Tmux.Session)
-		if opener.Mode == domain.ProjectOpenModeGUI {
+		switch opener.Mode {
+		case domain.ProjectOpenModeGUI:
 			description = "opens as a separate application"
+		case domain.ProjectOpenModeHerdr:
+			description = "opens in the Herdr session"
 		}
 		actions = append(actions, tui.Action{
 			Name: opener.Name, ID: openInSessionIDPrefix + opener.ID, Description: description,
@@ -232,12 +240,18 @@ func (r *runner) runDashboard(ctx context.Context, args []string) error {
 	if len(positionals) != 0 {
 		return usageError("dashboard accepts no arguments")
 	}
-	service, err := r.getService(ctx, "git", "tmux")
+	dependencies := []string{"git"}
+	if r.profileMode("") != domain.ProjectOpenModeHerdr {
+		dependencies = append(dependencies, "tmux")
+	}
+	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
 		return err
 	}
-	if _, err := service.EnsureMainSession(ctx); err != nil {
-		return err
+	if r.profileMode("") != domain.ProjectOpenModeHerdr {
+		if _, err := service.EnsureMainSession(ctx); err != nil {
+			return err
+		}
 	}
 	refreshGitStatusInBackground(ctx, service)
 	return r.runDashboardTUI(ctx, service)
@@ -722,10 +736,7 @@ func (r *runner) runOpen(ctx context.Context, args []string) error {
 	if len(positionals) != 1 {
 		return usageError("open requires exactly one project ID or exact name")
 	}
-	dependencies := []string{"git"}
-	if r.profileUsesTmux(profile) {
-		dependencies = append(dependencies, "tmux")
-	}
+	dependencies := append([]string{"git"}, r.profileDependencies(profile)...)
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
 		return err
@@ -739,9 +750,16 @@ func (r *runner) runOpen(ctx context.Context, args []string) error {
 		return err
 	}
 	r.writeOpenWarnings(result)
-	if result.Mode == domain.ProjectOpenModeGUI {
-		fmt.Fprintf(r.options.Stdout, "Opened %s with %s", result.Project.Name, result.Profile)
-		fmt.Fprintln(r.options.Stdout)
+	switch result.Mode {
+	case domain.ProjectOpenModeGUI:
+		fmt.Fprintf(r.options.Stdout, "Opened %s with %s\n", result.Project.Name, result.Profile)
+		return nil
+	case domain.ProjectOpenModeHerdr:
+		verb := "Opened"
+		if result.Reused {
+			verb = "Selected"
+		}
+		fmt.Fprintf(r.options.Stdout, "%s %s in Herdr workspace %s\n", verb, result.Project.Name, result.Window.Name)
 		return nil
 	}
 	fmt.Fprintf(r.options.Stdout, "Opened %s in window %s", result.Project.Name, result.Window.Name)
@@ -773,8 +791,8 @@ func (r *runner) runClone(ctx context.Context, args []string) error {
 		return err
 	}
 	dependencies := []string{"git"}
-	if open && r.profileUsesTmux(profile) {
-		dependencies = append(dependencies, "tmux")
+	if open {
+		dependencies = append(dependencies, r.profileDependencies(profile)...)
 	}
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
@@ -806,8 +824,8 @@ func (r *runner) runNew(ctx context.Context, args []string) error {
 		return err
 	}
 	dependencies := []string{"git"}
-	if open && r.profileUsesTmux(profile) {
-		dependencies = append(dependencies, "tmux")
+	if open {
+		dependencies = append(dependencies, r.profileDependencies(profile)...)
 	}
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
@@ -842,8 +860,8 @@ func (r *runner) runWorktree(ctx context.Context, args []string) error {
 		return err
 	}
 	dependencies := []string{"git"}
-	if open && r.profileUsesTmux(profile) {
-		dependencies = append(dependencies, "tmux")
+	if open {
+		dependencies = append(dependencies, r.profileDependencies(profile)...)
 	}
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
@@ -870,16 +888,29 @@ func validateProfileOption(profile string, open bool, op string) error {
 	return nil
 }
 
-func (r *runner) profileUsesTmux(profile string) bool {
+// profileDependencies lists executables an opener needs beyond git. Herdr is
+// reached through its Windows executable even when op itself runs in WSL.
+func (r *runner) profileDependencies(profile string) []string {
+	switch r.profileMode(profile) {
+	case domain.ProjectOpenModeTmux:
+		return []string{"tmux"}
+	case domain.ProjectOpenModeHerdr:
+		return []string{herdr.DefaultExecutable}
+	default:
+		return nil
+	}
+}
+
+func (r *runner) profileMode(profile string) domain.ProjectOpenMode {
 	if profile == "" {
 		profile = r.config.Tmux.DefaultProfile
 	}
 	for _, opener := range r.config.ProjectOpeners {
 		if opener.ID == profile {
-			return opener.Mode == domain.ProjectOpenModeTmux
+			return opener.Mode
 		}
 	}
-	return false
+	return ""
 }
 
 func resolveProject(ctx context.Context, service domain.Service, value string) (domain.Project, error) {

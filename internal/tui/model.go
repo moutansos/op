@@ -296,12 +296,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		status := fmt.Sprintf("Opened %s with %s", msg.result.Project.Name, msg.result.Profile)
-		if msg.result.Mode != domain.ProjectOpenModeGUI {
+		if msg.result.Mode == domain.ProjectOpenModeTmux || msg.result.Mode == domain.ProjectOpenModeHerdr {
 			verb := "Opened"
 			if msg.result.Reused {
 				verb = "Selected"
 			}
-			status = fmt.Sprintf("%s %s in window %s", verb, msg.result.Project.Name, msg.result.Window.Name)
+			place := "window"
+			if msg.result.Mode == domain.ProjectOpenModeHerdr {
+				place = "Herdr workspace"
+			}
+			status = fmt.Sprintf("%s %s in %s %s", verb, msg.result.Project.Name, place, msg.result.Window.Name)
 		}
 		if len(msg.result.Warnings) == 0 {
 			m.setStatus(status)

@@ -21,6 +21,7 @@ import (
 	"github.com/moutansos/op/internal/domain"
 	gitrepo "github.com/moutansos/op/internal/git"
 	"github.com/moutansos/op/internal/gitstatus"
+	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/process"
 	"github.com/moutansos/op/internal/project"
 	"github.com/moutansos/op/internal/stats"
@@ -512,7 +513,7 @@ func (s *Service) openResolved(ctx context.Context, project domain.Project, prof
 	}
 	opener := s.projectOpeners[profile]
 	if opener.Mode == domain.ProjectOpenModeGUI && newInstance {
-		return domain.OpenProjectResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "newInstance", "is only supported by tmux project openers")
+		return domain.OpenProjectResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "newInstance", "is only supported by tmux and herdr project openers")
 	}
 	release, err := s.locks.acquire(ctx, "project:"+project.ID)
 	if err != nil {
@@ -536,6 +537,17 @@ func (s *Service) openResolved(ctx context.Context, project domain.Project, prof
 		return domain.OpenProjectResult{Project: project, Profile: profile, Mode: opener.Mode, Warnings: warnings}, nil
 	}
 	editorCommand := process.Substitute(opener.Command, project.Path, s.config.RootDirectory)
+	if opener.Mode == domain.ProjectOpenModeHerdr {
+		if err := s.ensureHerdrDashboard(ctx); err != nil {
+			warnings = append(warnings, "herdr dashboard was not started: "+err.Error())
+		}
+		result, err := s.openInHerdr(ctx, project, profile, editorCommand, newInstance, deferSelection)
+		if err != nil {
+			return domain.OpenProjectResult{}, err
+		}
+		result.Warnings = warnings
+		return result, nil
+	}
 	// Keep the session lock innermost so every path/project operation uses the
 	// same lock order, and hold it through rollback inside OpenProjectWindow.
 	releaseTmux, err := s.acquireTmuxMutation(ctx, op)
@@ -556,6 +568,37 @@ func (s *Service) openResolved(ctx context.Context, project domain.Project, prof
 	result.Profile = profile
 	result.Mode = opener.Mode
 	result.Warnings = warnings
+	return result, nil
+}
+
+// ensureHerdrDashboard starts the op dashboard in its own Herdr workspace when
+// Herdr is the default way to open a project. The dashboard is a long-running
+// view of every workspace, so it lives beside them rather than inside one.
+func (s *Service) ensureHerdrDashboard(ctx context.Context) error {
+	if s.projectOpeners[s.config.Tmux.DefaultProfile].Mode != domain.ProjectOpenModeHerdr {
+		return nil
+	}
+	directory := s.config.RepoDirectory
+	if directory == "" {
+		directory = s.config.RootDirectory
+	}
+	_, err := (herdr.Session{}).EnsureDashboard(ctx, directory, "op dashboard")
+	return err
+}
+
+// openInHerdr opens the project in the Windows Herdr session: one workspace per
+// project and opener, with the editor above a shell pane, matching the managed
+// tmux layout. Herdr keeps its own client attached, so op focuses the workspace
+// instead of attaching a terminal.
+func (s *Service) openInHerdr(ctx context.Context, project domain.Project, profile, editorCommand string, newInstance, deferFocus bool) (domain.OpenProjectResult, error) {
+	session := herdr.Session{Client: herdr.Client{}}
+	result, err := session.OpenProject(ctx, herdr.OpenProjectRequest{
+		Project: project, Profile: profile, EditorCommand: editorCommand,
+		NewInstance: newInstance, DeferFocus: deferFocus,
+	})
+	if err != nil {
+		return domain.OpenProjectResult{}, typed(ctx, "app.open_project", domain.CodeOf(err), "open herdr workspace", err)
+	}
 	return result, nil
 }
 
@@ -694,6 +737,11 @@ func (s *Service) GetTmuxSnapshot(ctx context.Context) (domain.TmuxSnapshot, err
 	if err != nil {
 		return domain.TmuxSnapshot{}, typed(ctx, "app.get_tmux_snapshot", domain.ErrorCodeDependency, "collect tmux snapshot", err)
 	}
+	if result.Session == nil {
+		if herdrSnapshot, _, herdrErr := (herdr.Client{}).Snapshot(ctx); herdrErr == nil && herdrSnapshot.Session != nil {
+			return herdrSnapshot, nil
+		}
+	}
 	return result, nil
 }
 
@@ -713,7 +761,22 @@ func (s *Service) GetStatsForTmux(ctx context.Context, tmuxSnapshot domain.TmuxS
 	if err != nil {
 		return domain.StatsSnapshot{}, typed(ctx, "app.get_stats_snapshot", domain.ErrorCodeInternal, "collect statistics", err)
 	}
+	s.addHerdrAgents(ctx, &result)
 	return result, nil
+}
+
+// addHerdrAgents appends the agents Herdr is tracking. Herdr classifies them
+// itself, so this never reads pane contents. A missing Herdr, or one that is
+// not running, leaves the tmux classification untouched.
+func (s *Service) addHerdrAgents(ctx context.Context, stats *domain.StatsSnapshot) {
+	_, agents, err := (herdr.Client{}).Snapshot(ctx)
+	if err != nil || len(agents) == 0 {
+		return
+	}
+	stats.Agents = append(stats.Agents, agents...)
+	if len(agents) > 0 {
+		stats.AgentsError = ""
+	}
 }
 
 // ResolveCurrentProject supports CLI targeting by checking the tmux project tag

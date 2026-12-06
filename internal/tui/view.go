@@ -197,6 +197,9 @@ func (m Model) statsPanel(width, height int) string {
 
 func (m Model) tmuxPanel(width, height int) string {
 	title := "Tmux"
+	if m.tmux.Session != nil && m.tmux.Session.Name != "" && m.tmux.Session.Name != "code" {
+		title = "Tmux  " + m.tmux.Session.Name
+	}
 	if waiting := m.agentsNeedingAttention(); waiting > 0 {
 		title += fmt.Sprintf("  %d agent%s waiting", waiting, plural(waiting))
 	}
