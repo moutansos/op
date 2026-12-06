@@ -232,10 +232,10 @@ func TestRoutesDelegateDomainRequests(t *testing.T) {
 			return domain.TmuxSnapshot{Session: &domain.TmuxSession{ID: "$1", Name: "code"}}, nil
 		},
 		selectPane: func(_ context.Context, request domain.SelectPaneRequest) (domain.SelectPaneResult, error) {
-			if request.PaneID != "%12" {
+			if request.PaneID != "%12" && request.PaneID != "w3:p1" {
 				t.Fatalf("unexpected select request: %#v", request)
 			}
-			return domain.SelectPaneResult{Window: domain.TmuxWindow{ID: "@3", Name: "project"}, Pane: domain.TmuxPane{ID: "%12", Active: true}}, nil
+			return domain.SelectPaneResult{Window: domain.TmuxWindow{ID: "@3", Name: "project"}, Pane: domain.TmuxPane{ID: request.PaneID, Active: true}}, nil
 		},
 		getStats: func(context.Context) (domain.StatsSnapshot, error) {
 			return domain.StatsSnapshot{Agents: []domain.PaneAgentState{{PaneID: "%12", AgentName: "opencode2", Activity: domain.AgentActivityAwaitingInput}}}, nil
@@ -262,6 +262,10 @@ func TestRoutesDelegateDomainRequests(t *testing.T) {
 	selected := request(handler, http.MethodPost, "/v1/tmux/panes/%2512/select", "", testToken, "")
 	if selected.Code != http.StatusOK || !strings.Contains(selected.Body.String(), `"id":"%12"`) {
 		t.Fatalf("select pane: %d %s", selected.Code, selected.Body.String())
+	}
+	herdrPane := request(handler, http.MethodPost, "/v1/tmux/panes/w3:p1/select", "", testToken, "")
+	if herdrPane.Code != http.StatusOK || !strings.Contains(herdrPane.Body.String(), `"id":"w3:p1"`) {
+		t.Fatalf("select herdr pane: %d %s", herdrPane.Code, herdrPane.Body.String())
 	}
 	invalidPane := request(handler, http.MethodPost, "/v1/tmux/panes/not-a-pane/select", "", testToken, "")
 	if invalidPane.Code != http.StatusBadRequest {

@@ -630,6 +630,9 @@ func (s *Service) updateBeforeOpen(ctx context.Context, op string, project *doma
 
 func (s *Service) SelectPane(ctx context.Context, request domain.SelectPaneRequest) (domain.SelectPaneResult, error) {
 	const op = "app.select_pane"
+	if herdr.IsPaneID(request.PaneID) {
+		return selectHerdrPane(ctx, request.PaneID)
+	}
 	release, err := s.acquireTmuxMutation(ctx, op)
 	if err != nil {
 		return domain.SelectPaneResult{}, err
@@ -640,6 +643,16 @@ func (s *Service) SelectPane(ctx context.Context, request domain.SelectPaneReque
 		return domain.SelectPaneResult{}, typed(ctx, op, domain.ErrorCodeDependency, "select tmux pane", err)
 	}
 	return domain.SelectPaneResult{Window: window, Pane: pane}, nil
+}
+
+// selectHerdrPane focuses a pane from the Herdr snapshot. Herdr's own client
+// shows the focus, so there is no tmux client to switch.
+func selectHerdrPane(ctx context.Context, paneID string) (domain.SelectPaneResult, error) {
+	if err := (herdr.Client{}).FocusPane(ctx, paneID); err != nil {
+		return domain.SelectPaneResult{}, typed(ctx, "app.select_pane", domain.ErrorCodeDependency, "focus herdr pane", err)
+	}
+	window := domain.TmuxWindow{ID: herdr.WorkspaceOfPane(paneID)}
+	return domain.SelectPaneResult{Window: window, Pane: domain.TmuxPane{ID: paneID, Active: true}}, nil
 }
 
 // RunProjectAction launches a built-in or configured local action.
