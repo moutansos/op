@@ -61,6 +61,8 @@ type Options struct {
 	Logger             *slog.Logger
 	NotifyIngest       *notify.Ingest
 	State              *state.Tracker
+	// Harness lists harnesses and runs them. Nil answers 503 on those routes.
+	Harness HarnessService
 }
 
 // DefaultOptions returns secure defaults suitable for local CLI composition.
@@ -196,6 +198,7 @@ func (h *Handler) routes() {
 	h.mux.Handle("POST /v1/projects/clone", h.authenticate(http.HandlerFunc(h.cloneProject)))
 	h.mux.Handle("POST /v1/projects/{id}/open", h.authenticate(http.HandlerFunc(h.openProject)))
 	h.mux.Handle("POST /v1/projects/{id}/worktrees", h.authenticate(http.HandlerFunc(h.createWorktree)))
+	h.harnessRoutes()
 	if h.options.NotifyIngest != nil {
 		// Hook and parent-forward ingest match the old oc-notifier listener:
 		// reachable without the API token. Every other route stays authenticated.
@@ -561,12 +564,16 @@ func pathPaneID(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	return h.decodeJSONLimit(w, r, target, h.options.MaxBodyBytes)
+}
+
+func (h *Handler) decodeJSONLimit(w http.ResponseWriter, r *http.Request, target any, limit int64) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
 		writeStatusError(w, http.StatusUnsupportedMediaType, domain.FieldError(domain.ErrorCodeInvalidArgument, "server.decode", "contentType", "Content-Type must be application/json"))
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, h.options.MaxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError

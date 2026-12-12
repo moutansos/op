@@ -17,6 +17,7 @@ import (
 	actionpolicy "github.com/moutansos/op/internal/action"
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/harness"
 	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/notify"
 	"github.com/moutansos/op/internal/serveproc"
@@ -445,6 +446,9 @@ func (r *runner) checkServe(service domain.Service) error {
 	if err != nil {
 		return err
 	}
+	if runs, ok := options.Harness.(*harness.Service); ok {
+		runs.Close()
+	}
 	srv, err := server.NewServer(service, options)
 	if err != nil {
 		return err
@@ -532,6 +536,11 @@ func (r *runner) serverOptions(service domain.Service) (server.Options, *state.T
 	}
 	options.State = tracker
 	options.Logger = slog.New(slog.NewTextHandler(r.options.Stderr, nil))
+	runs, err := r.newHarnessService(service, options.Logger)
+	if err != nil {
+		return server.Options{}, nil, nil, err
+	}
+	options.Harness = runs
 	if notifyService != nil && r.config.Notifications.Ingest.Enabled {
 		options.NotifyIngest = notifyService.Ingest
 	}
@@ -546,6 +555,11 @@ func (r *runner) serveRuntime(ctx context.Context, service domain.Service, ready
 	}
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if runs, ok := options.Harness.(*harness.Service); ok {
+		runsDone := make(chan struct{})
+		go func() { defer close(runsDone); runs.Run(serveCtx) }()
+		defer func() { cancel(); <-runsDone }()
+	}
 	stateDone := make(chan struct{})
 	started := false
 	options.OnListening = func() {
