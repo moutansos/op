@@ -20,6 +20,7 @@ type fakeRunner struct {
 	// queued responses are returned in order before falling back to responses.
 	queued map[string][]response
 	calls  []string
+	stdin  string
 	// envs records the extra environment of each call that had one.
 	envs map[string][]string
 }
@@ -27,6 +28,7 @@ type fakeRunner struct {
 func (f *fakeRunner) Run(_ context.Context, command Command) ([]byte, error) {
 	key := strings.Join(append([]string{command.Name}, command.Args...), " ")
 	f.calls = append(f.calls, key)
+	f.stdin = command.Stdin
 	if len(command.Env) > 0 {
 		if f.envs == nil {
 			f.envs = make(map[string][]string)

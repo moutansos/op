@@ -1,5 +1,5 @@
-// Package pullrequest links a project checkout to its forge pull requests,
-// their CI checks and diffs, and merges them. GitHub repositories use the gh
+// Package pullrequest links a project checkout to its forge issues, comments,
+// pull requests, checks, diffs, and merges. GitHub repositories use the gh
 // CLI, which is never run through a shell. Azure DevOps repositories are
 // called over its REST API with a personal access token or the Azure CLI's
 // credentials. Every other
@@ -138,6 +138,7 @@ type Command struct {
 	Directory string
 	Name      string
 	Args      []string
+	Stdin     string
 	// Env adds KEY=value variables to the inherited environment. Secrets go
 	// here rather than in Args, which other users can read from ps.
 	Env []string
@@ -169,6 +170,9 @@ type execRunner struct{}
 func (execRunner) Run(ctx context.Context, command Command) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, command.Name, command.Args...)
 	cmd.Dir = command.Directory
+	if command.Stdin != "" {
+		cmd.Stdin = strings.NewReader(command.Stdin)
+	}
 	// A popup has no way to answer credential or confirmation prompts.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1", "NO_COLOR=1")
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
@@ -207,7 +211,7 @@ type Dependencies struct {
 	AzureLogin func(ctx context.Context, organization string) (AzureLogin, error)
 }
 
-// Client reads and merges the pull requests of the checkout containing Directory.
+// Client handles issues and pull requests for a checkout.
 type Client struct {
 	directory  string
 	runner     Runner
@@ -280,6 +284,18 @@ type branchDeletingForge interface {
 }
 
 func (c *Client) forge(ctx context.Context, workspace Workspace) (forge, error) {
+	if workspace.Forge == ForgeAzureDevOps {
+		organization, _, _ := splitAzureRepo(workspace)
+		login, err := c.azureLogin(ctx, organization)
+		if err != nil {
+			return nil, err
+		}
+		return azureForge{client: c, login: login}, nil
+	}
+	return c.issueForge(workspace)
+}
+
+func (c *Client) issueForge(workspace Workspace) (issueForge, error) {
 	switch workspace.Forge {
 	case ForgeGitHub:
 		if _, err := c.lookPath("gh"); err != nil {
@@ -287,12 +303,7 @@ func (c *Client) forge(ctx context.Context, workspace Workspace) (forge, error) 
 		}
 		return githubForge{client: c}, nil
 	case ForgeAzureDevOps:
-		organization, _, _ := splitAzureRepo(workspace)
-		login, err := c.azureLogin(ctx, organization)
-		if err != nil {
-			return nil, err
-		}
-		return azureForge{client: c, login: login}, nil
+		return nil, domain.NewError(domain.ErrorCodeInvalidArgument, "issues", "Azure DevOps work items are project-level; repository issues are unavailable", nil)
 	}
 	login, err := c.giteaLogin(workspace.Host)
 	if err != nil {

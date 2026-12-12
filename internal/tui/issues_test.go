@@ -1,0 +1,125 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/moutansos/op/internal/pullrequest"
+)
+
+type fakeIssues struct {
+	issues           []pullrequest.Issue
+	threads          map[int][]pullrequest.IssueComment
+	reads, posts     int
+	readErr, postErr error
+}
+
+func (s *fakeIssues) LoadIssues(context.Context) (pullrequest.IssueSnapshot, error) {
+	return pullrequest.IssueSnapshot{Workspace: pullrequest.Workspace{Repo: "org/repo"}, Issues: s.issues}, nil
+}
+
+func (s *fakeIssues) IssueComments(_ context.Context, _ pullrequest.Workspace, number int) ([]pullrequest.IssueComment, error) {
+	s.reads++
+	return s.threads[number], s.readErr
+}
+
+func (s *fakeIssues) AddIssueComment(_ context.Context, w pullrequest.Workspace, number int, body string) error {
+	s.posts++
+	if w.Repo != "org/repo" {
+		return errors.New("wrong repository")
+	}
+	if s.postErr == nil {
+		s.threads[number] = append(s.threads[number], pullrequest.IssueComment{Author: "me", Body: body})
+	}
+	return s.postErr
+}
+
+func loadedIssues(t *testing.T) (*issueModel, *fakeIssues) {
+	t.Helper()
+	service := &fakeIssues{
+		issues:  []pullrequest.Issue{{Number: 22, Title: "First"}, {Number: 17, Title: "Issues view", Body: "Details", Author: "Alex"}},
+		threads: map[int][]pullrequest.IssueComment{17: {{Author: "Lee", Body: "Existing comment"}}},
+	}
+	m := newIssueModel(t.Context(), service)
+	drain(t, m, m.Init())
+	return m, service
+}
+
+func TestIssuesReadAndReplyOnlyToSelectedIssue(t *testing.T) {
+	m, s := loadedIssues(t)
+	press(t, m, "c", "j")
+	if s.reads != 0 || !strings.Contains(plain(m), "Issues view") || m.editor.Focused() {
+		t.Fatalf("unexpected list state:\n%s", plain(m))
+	}
+	press(t, m, "enter")
+	for _, want := range []string{"#17 Issues view", "Alex", "Details", "Lee", "Existing comment"} {
+		if !strings.Contains(plain(m), want) {
+			t.Fatalf("missing %q:\n%s", want, plain(m))
+		}
+	}
+	press(t, m, "c", "discard me", "esc", "c")
+	save := tea.KeyMsg{Type: tea.KeyCtrlS}
+	if _, cmd := m.Update(save); cmd != nil || s.posts != 0 || !strings.Contains(plain(m), "Write a comment") {
+		t.Fatal("empty or canceled comment submitted")
+	}
+	press(t, m, "q", "enter", "second line")
+	_, post := m.Update(save)
+	if _, duplicate := m.Update(save); duplicate != nil || !strings.Contains(plain(m), "Posting") {
+		t.Fatal("allowed concurrent posts")
+	}
+	drain(t, m, post)
+	if s.posts != 1 || s.reads != 2 || len(s.threads[17]) != 2 || s.threads[17][1].Body != "q\nsecond line" || !strings.Contains(plain(m), "second line") {
+		t.Fatalf("thread = %+v, view:\n%s", s.threads, plain(m))
+	}
+}
+
+func TestIssueCommentFailureKeepsDraftAndRefreshFailureDoesNotRepost(t *testing.T) {
+	m, s := loadedIssues(t)
+	press(t, m, "enter", "c", "a draft")
+	s.postErr = errors.New("forbidden")
+	save := tea.KeyMsg{Type: tea.KeyCtrlS}
+	_, cmd := m.Update(save)
+	drain(t, m, cmd)
+	if !strings.Contains(plain(m), "forbidden") || !strings.Contains(plain(m), "a draft") {
+		t.Fatalf("lost failure or draft:\n%s", plain(m))
+	}
+	s.postErr, s.readErr = nil, errors.New("offline")
+	_, cmd = m.Update(save)
+	drain(t, m, cmd)
+	if !strings.Contains(plain(m), "Comment posted. offline") || m.editor.Focused() {
+		t.Fatalf("post must be distinguished from failed refresh:\n%s", plain(m))
+	}
+	s.readErr = nil
+	press(t, m, "r")
+	if s.posts != 2 || !strings.Contains(plain(m), "a draft") {
+		t.Fatalf("posts = %d, view:\n%s", s.posts, plain(m))
+	}
+}
+
+func TestIssuesIgnoreLateThreadAndClampScrollOnResize(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.threads[22] = []pullrequest.IssueComment{{Body: "stale"}}
+	_, read := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	late := read()
+	s.threads[17][0].Body = strings.Repeat("content\n", 40) + "last line"
+	press(t, m, "esc", "j", "enter", "G")
+	m.Update(late)
+	m.Update(tea.WindowSizeMsg{Width: 31, Height: 12})
+	if !strings.Contains(plain(m), "last line") || strings.Contains(plain(m), "stale") {
+		t.Fatalf("wrong thread or scroll:\n%s", plain(m))
+	}
+	for _, line := range strings.Split(m.View(), "\n") {
+		if ansi.StringWidth(line) > 31 {
+			t.Fatalf("overflow: %q", line)
+		}
+	}
+	s.issues = nil
+	press(t, m, "esc", "r", "enter", "c")
+	if !strings.Contains(plain(m), "No open issues") || m.editor.Focused() {
+		t.Fatalf("empty state:\n%s", plain(m))
+	}
+}

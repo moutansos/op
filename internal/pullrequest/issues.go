@@ -1,0 +1,195 @@
+package pullrequest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moutansos/op/internal/domain"
+)
+
+type Issue struct {
+	Number int
+	Title  string
+	Author string
+	Body   string
+}
+
+type IssueComment struct {
+	ID        int64
+	Author    string
+	Body      string
+	CreatedAt time.Time
+}
+
+type IssueSnapshot struct {
+	Workspace Workspace
+	Issues    []Issue
+}
+
+// Repository issues are optional: Azure Boards belongs to a project, not a repo.
+type issueForge interface {
+	forge
+	issues(context.Context, Workspace) ([]Issue, error)
+	comments(context.Context, Workspace, int) ([]IssueComment, error)
+	comment(context.Context, Workspace, int, string) error
+}
+
+// LoadIssues lists up to 100 open issues, excluding pull requests.
+func (c *Client) LoadIssues(ctx context.Context) (IssueSnapshot, error) {
+	w, err := c.Workspace(ctx)
+	if err != nil {
+		return IssueSnapshot{}, err
+	}
+	f, err := c.issueForge(w)
+	if err != nil {
+		return IssueSnapshot{}, err
+	}
+	issues, err := f.issues(ctx, w)
+	return IssueSnapshot{Workspace: w, Issues: issues}, err
+}
+
+func (c *Client) IssueComments(ctx context.Context, w Workspace, number int) ([]IssueComment, error) {
+	if number <= 0 {
+		return nil, domain.FieldError(domain.ErrorCodeInvalidArgument, "issues.comments", "number", "expected a positive issue number")
+	}
+	f, err := c.issueForge(w)
+	if err != nil {
+		return nil, err
+	}
+	return f.comments(ctx, w, number)
+}
+
+func (c *Client) AddIssueComment(ctx context.Context, w Workspace, number int, body string) error {
+	if number <= 0 || strings.TrimSpace(body) == "" {
+		return domain.NewError(domain.ErrorCodeInvalidArgument, "issues.comment", "a positive issue number and a comment are required", nil)
+	}
+	f, err := c.issueForge(w)
+	if err != nil {
+		return err
+	}
+	return f.comment(ctx, w, number, body)
+}
+
+func (g githubForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
+	data, err := g.gh(ctx, w, "issue", "list", "--repo", ghRepo(w), "--state", "open", "--limit", "100", "--json", "number,title,author,body")
+	if err != nil {
+		return nil, commandError(ctx, "issues.list", w.Repo, "list issues", err)
+	}
+	var raw []struct {
+		Number      int
+		Title, Body string
+		Author      struct{ Login string }
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, domain.NewError(domain.ErrorCodeInternal, "issues.list", "decode gh issues", err)
+	}
+	issues := make([]Issue, 0, len(raw))
+	for _, item := range raw {
+		issues = append(issues, Issue{Number: item.Number, Title: cleanLine(item.Title), Author: cleanLine(item.Author.Login), Body: clean(item.Body)})
+	}
+	return issues, nil
+}
+
+func (g giteaForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
+	var issues []Issue
+	err := pages(100, func(page int) (int, error) {
+		path := g.repoPath(w, fmt.Sprintf("/issues?state=open&type=issues&limit=%d&page=%d", giteaPageSize, page))
+		data, err := g.request(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return 0, g.fail(ctx, "issues.list", w.Repo, "list issues", err)
+		}
+		var raw []struct {
+			Number      int
+			Title, Body string
+			User        struct{ Login string }
+			PullRequest *struct{} `json:"pull_request"`
+		}
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return 0, domain.NewError(domain.ErrorCodeInternal, "issues.list", "decode Gitea issues", err)
+		}
+		for _, item := range raw {
+			if item.PullRequest == nil && len(issues) < 100 {
+				issues = append(issues, Issue{Number: item.Number, Title: cleanLine(item.Title), Author: cleanLine(item.User.Login), Body: clean(item.Body)})
+			}
+		}
+		return len(raw), nil
+	})
+	return issues, err
+}
+
+// The two REST APIs use the same comment fields. gh api --paginate writes
+// successive JSON arrays; Gitea returns one such array per request.
+func decodeComments(data []byte) ([]IssueComment, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var comments []IssueComment
+	for {
+		var raw []struct {
+			ID        int64
+			User      struct{ Login string }
+			Body      string
+			CreatedAt time.Time `json:"created_at"`
+		}
+		if err := dec.Decode(&raw); err != nil {
+			return nil, domain.NewError(domain.ErrorCodeInternal, "issues.comments", "decode comments", err)
+		}
+		for _, item := range raw {
+			comments = append(comments, IssueComment{ID: item.ID, Author: cleanLine(item.User.Login), Body: clean(item.Body), CreatedAt: item.CreatedAt})
+		}
+		if !dec.More() {
+			return comments, nil
+		}
+	}
+}
+
+func (g githubForge) comments(ctx context.Context, w Workspace, number int) ([]IssueComment, error) {
+	path := fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", w.Repo, number)
+	data, err := g.gh(ctx, w, "api", "--hostname", w.Host, "--paginate", path)
+	if err != nil {
+		return nil, commandError(ctx, "issues.comments", w.Ref(number), "read comments", err)
+	}
+	return decodeComments(data)
+}
+
+func (g giteaForge) comments(ctx context.Context, w Workspace, number int) ([]IssueComment, error) {
+	var comments []IssueComment
+	for page := 1; ; page++ {
+		path := g.repoPath(w, fmt.Sprintf("/issues/%d/comments?limit=%d&page=%d", number, giteaPageSize, page))
+		data, err := g.request(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, g.fail(ctx, "issues.comments", w.Ref(number), "read comments", err)
+		}
+		batch, err := decodeComments(data)
+		if err != nil || len(batch) == 0 {
+			return comments, err
+		}
+		// Older servers may ignore pagination and repeat the first page.
+		if len(comments) > 0 && batch[0].ID != 0 && batch[0].ID == comments[0].ID {
+			return comments, nil
+		}
+		comments = append(comments, batch...)
+	}
+}
+
+func (g githubForge) comment(ctx context.Context, w Workspace, number int, body string) error {
+	// Keep private or multiline comment text out of the process arguments.
+	_, err := g.client.runner.Run(ctx, Command{Directory: w.Directory, Name: "gh", Stdin: body,
+		Args: []string{"issue", "comment", strconv.Itoa(number), "--repo", ghRepo(w), "--body-file", "-"}})
+	if err != nil {
+		return commandError(ctx, "issues.comment", w.Ref(number), "post comment", err)
+	}
+	return nil
+}
+
+func (g giteaForge) comment(ctx context.Context, w Workspace, number int, body string) error {
+	path := g.repoPath(w, fmt.Sprintf("/issues/%d/comments", number))
+	if _, err := g.request(ctx, http.MethodPost, path, map[string]string{"body": body}); err != nil {
+		return g.fail(ctx, "issues.comment", w.Ref(number), "post comment", err)
+	}
+	return nil
+}

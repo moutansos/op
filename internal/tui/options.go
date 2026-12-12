@@ -12,6 +12,7 @@ type Action struct {
 	ID          string
 	Description string
 	Search      string
+	Custom      bool // configured command, even if its ID matches a selector shortcut
 }
 
 // ProjectOpener is a configured dashboard destination for a selected project.

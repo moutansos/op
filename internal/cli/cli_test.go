@@ -146,6 +146,7 @@ type testRuntime struct {
 	treeTUICalls            int
 	prTUICalls              int
 	prDirectory             string
+	issueDirectory          string
 	tuiOptions              tui.Options
 	serverCalls             int
 	serverOptions           server.Options
@@ -240,6 +241,10 @@ func (r *testRuntime) options() Options {
 		},
 		NewPullRequestService: func(directory string) tui.PullRequestService {
 			return fakePullRequestService(directory)
+		},
+		RunIssuesTUI: func(_ context.Context, directory string) error {
+			r.issueDirectory = directory
+			return nil
 		},
 		Getwd: func() (string, error) { return "/repos/alpha/src", nil },
 		SelectAction: func(_ context.Context, title string, actions []tui.Action, input io.Reader, output io.Writer) (*tui.Action, error) {
@@ -513,14 +518,14 @@ func TestRandomShellMenuListsHereActionsBeforeSessionOpeners(t *testing.T) {
 		labels = append(labels, action.Name)
 		descriptions = append(descriptions, action.Description)
 	}
-	if want := []string{"nvim", "shell", "pull-requests", "opencode", "open-in-session:nvim", "open-in-session:vscode"}; !slices.Equal(ids, want) {
+	if want := []string{"nvim", "shell", "pull-requests", "issues", "opencode", "open-in-session:nvim", "open-in-session:vscode"}; !slices.Equal(ids, want) {
 		t.Fatalf("menu ids = %v, want %v", ids, want)
 	}
-	if want := []string{"nvim", "cd-here", "pull-requests", "opencode", "Neovim in tmux", "VS Code"}; !slices.Equal(labels, want) {
+	if want := []string{"nvim", "cd-here", "pull-requests", "issues", "opencode", "Neovim in tmux", "VS Code"}; !slices.Equal(labels, want) {
 		t.Fatalf("menu labels = %v, want %v", labels, want)
 	}
 	here := "runs in this terminal"
-	if want := []string{here, here, here, here, `opens in tmux session "code"`, "opens as a separate application"}; !slices.Equal(descriptions, want) {
+	if want := []string{here, here, here, here, here, `opens in tmux session "code"`, "opens as a separate application"}; !slices.Equal(descriptions, want) {
 		t.Fatalf("menu descriptions = %v, want %v", descriptions, want)
 	}
 	if runtime.service.actionCalls != 0 || runtime.service.openRequest.ProjectID != "" || runtime.service.attachCalls != 0 {
@@ -596,14 +601,14 @@ func TestTargetedActionSelectorIncludesConfiguredActionsAndGatesGUIAction(t *tes
 	for index, action := range runtime.selectorActions {
 		got[index] = action.ID
 	}
-	if want := []string{"nvim", "shell", "code", "pull-requests", "choose-another-project", "Nvim", "3"}; !slices.Equal(got, want) {
+	if want := []string{"nvim", "shell", "code", "pull-requests", "issues", "choose-another-project", "Nvim", "3"}; !slices.Equal(got, want) {
 		t.Fatalf("selector actions = %v, want %v", got, want)
 	}
 	labels := make([]string, len(runtime.selectorActions))
 	for index, action := range runtime.selectorActions {
 		labels[index] = action.Name
 	}
-	if want := []string{"nvim", "cd-here", "vs-code", "pull-requests", "choose-another-project", "nvim", "3"}; !slices.Equal(labels, want) {
+	if want := []string{"nvim", "cd-here", "vs-code", "pull-requests", "issues", "choose-another-project", "nvim", "3"}; !slices.Equal(labels, want) {
 		t.Fatalf("selector labels = %v, want %v", labels, want)
 	}
 }
@@ -634,7 +639,7 @@ func TestHerdrWorkspaceMenuOmitsShellAndSessionOpeners(t *testing.T) {
 			}
 		}
 		if index == 0 {
-			if want := []string{"nvim", "pull-requests", "choose-another-project", "opencode2"}; !slices.Equal(ids, want) {
+			if want := []string{"nvim", "pull-requests", "issues", "choose-another-project", "opencode2"}; !slices.Equal(ids, want) {
 				t.Fatalf("current menu = %v, want %v", ids, want)
 			}
 		}
@@ -646,7 +651,7 @@ func TestHerdrWorkspaceMenuOmitsShellAndSessionOpeners(t *testing.T) {
 	for index, action := range runtime.selectorActionSets[1] {
 		second[index] = action.ID
 	}
-	if want := []string{"nvim", "pull-requests", "opencode2"}; !slices.Equal(second, want) {
+	if want := []string{"nvim", "pull-requests", "issues", "opencode2"}; !slices.Equal(second, want) {
 		t.Fatalf("chosen project menu = %v, want %v", second, want)
 	}
 	if runtime.service.actionCalls != 0 || runtime.service.openRequest.ProjectID != "" || runtime.service.attachCalls != 0 {
@@ -686,7 +691,7 @@ func TestChooseAnotherProjectOpensThatProjectsActionMenu(t *testing.T) {
 	if slices.Contains(secondMenu, "choose-another-project") {
 		t.Fatalf("second menu included choose-another-project: %v", secondMenu)
 	}
-	if want := []string{"nvim", "shell", "pull-requests", "opencode"}; !slices.Equal(secondMenu, want) {
+	if want := []string{"nvim", "shell", "pull-requests", "issues", "opencode"}; !slices.Equal(secondMenu, want) {
 		t.Fatalf("second menu = %v, want %v", secondMenu, want)
 	}
 }
@@ -717,7 +722,28 @@ func TestPullRequestsActionOpensViewerForProject(t *testing.T) {
 	}
 }
 
-func TestPullRequestsActionIsHiddenOutsideRepositories(t *testing.T) {
+func TestIssuesViewerDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "/repos/beta"},
+		{[]string{"issues"}, "/repos/alpha/src"},
+		{[]string{"issues", "--directory", "/repos/gamma"}, "/repos/gamma"},
+	} {
+		runtime := newTestRuntime()
+		runtime.service.projects = []domain.Project{{ID: "p2", Name: "beta", Path: "/repos/beta"}}
+		runtime.selectedProject, runtime.selectedAction = "p2", "issues"
+		if code := Run(context.Background(), tc.args, runtime.options()); code != 0 || runtime.issueDirectory != tc.want {
+			t.Fatalf("%v: exit %d, directory %q, stderr: %s", tc.args, code, runtime.issueDirectory, runtime.stderr.String())
+		}
+		if (tc.args != nil && runtime.serviceCalls != 0) || runtime.service.actionCalls != 0 || runtime.service.attachCalls != 0 {
+			t.Fatalf("%v: unexpected project dispatch", tc.args)
+		}
+	}
+}
+
+func TestRepositoryViewersAreHiddenOutsideRepositories(t *testing.T) {
 	runtime := newTestRuntime()
 	runtime.lookup["TMUX"] = "inside"
 	runtime.service.current = domain.Project{ID: "p1", Name: "scripts", Path: "/scripts", GitState: domain.GitStateNotRepository}
@@ -728,8 +754,8 @@ func TestPullRequestsActionIsHiddenOutsideRepositories(t *testing.T) {
 		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
 	}
 	for _, action := range runtime.selectorActions {
-		if action.ID == "pull-requests" {
-			t.Fatalf("menu offered pull-requests for a plain folder: %+v", runtime.selectorActions)
+		if action.ID == "pull-requests" || action.ID == "issues" {
+			t.Fatalf("menu offered %s for a plain folder: %+v", action.ID, runtime.selectorActions)
 		}
 	}
 }

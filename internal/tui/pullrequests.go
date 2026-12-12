@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -734,21 +735,27 @@ func (m pullRequestModel) handleJobKey(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m *pullRequestModel) scrollKey(key string) {
-	page := max(1, m.bodyHeight()/2)
+	m.scroll = scrollPosition(key, m.scroll, m.bodyHeight())
+}
+
+// Callers clamp the result to their list or document bounds.
+func scrollPosition(key string, position, height int) int {
+	page := max(1, height/2)
 	switch key {
 	case "up", "k":
-		m.scroll--
+		return position - 1
 	case "down", "j":
-		m.scroll++
+		return position + 1
 	case "pgup", "ctrl+u":
-		m.scroll -= page
+		return position - page
 	case "pgdown", "ctrl+d", " ":
-		m.scroll += page
+		return position + page
 	case "g", "home":
-		m.scroll = 0
+		return 0
 	case "G", "end":
-		m.scroll = m.contentLength()
+		return math.MaxInt
 	}
+	return position
 }
 
 func (m *pullRequestModel) diffFileKey(key string) {
