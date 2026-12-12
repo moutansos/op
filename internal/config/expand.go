@@ -43,6 +43,7 @@ func Expand(config *Config, options ExpandOptions) error {
 		{field: "server.tokenFile", value: &config.Server.TokenFile},
 		{field: "server.tlsCertFile", value: &config.Server.TLSCertFile},
 		{field: "server.tlsKeyFile", value: &config.Server.TLSKeyFile},
+		{field: "runs.directory", value: &config.Runs.Directory},
 	}
 	for _, path := range paths {
 		if *path.value == "" {

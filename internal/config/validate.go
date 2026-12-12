@@ -62,6 +62,9 @@ func Validate(config Config) error {
 	if err := validateServer(config.Server); err != nil {
 		return err
 	}
+	if err := validateRuns(config.Runs); err != nil {
+		return err
+	}
 	if err := validateEntries(config.CustomEntries); err != nil {
 		return err
 	}
@@ -321,6 +324,16 @@ func validateServer(server ServerConfig) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func validateRuns(runs RunsConfig) error {
+	if runs.MaxActive < 1 || runs.MaxActive > 64 {
+		return invalid("runs.maxActive", "must be between 1 and 64")
+	}
+	if runs.Directory != "" {
+		return requireAbsolutePath("runs.directory", runs.Directory)
 	}
 	return nil
 }

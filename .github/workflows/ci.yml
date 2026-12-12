@@ -108,4 +108,4 @@ jobs:
           TERM: xterm-256color
           TMUX: ""
           TMUX_PANE: ""
-        run: go test ./internal/tmux -run '^TestIntegration' -count=1 -v
+        run: go test ./internal/tmux ./internal/harness -run '^TestIntegration' -count=1 -v

@@ -891,6 +891,12 @@ conflicts.
 | `POST` | `/v1/projects/clone`          | Queue a clone (`202 Accepted`).             |
 | `POST` | `/v1/projects/{id}/open`      | Open/select a project window (`200 OK`).    |
 | `POST` | `/v1/projects/{id}/worktrees` | Queue a branch/worktree (`202 Accepted`).   |
+| `GET`  | `/v1/harnesses`               | Installed coding-agent harnesses and tmux.  |
+| `GET`  | `/v1/runs`                    | Harness runs, newest first.                 |
+| `POST` | `/v1/runs`                    | Start a harness run (`202 Accepted`).       |
+| `GET`  | `/v1/runs/{id}`               | Check a run now.                            |
+| `GET`  | `/v1/runs/{id}/output`        | A run's pane or OpenCode messages.          |
+| `DELETE` | `/v1/runs/{id}`             | Stop a run.                                 |
 | `POST` | `/v1/notify`                  | Ingest a normalized notification.           |
 | `POST` | `/v1/claude-code/hook`        | Ingest a Claude Code hook payload.          |
 | `POST` | `/v1/grok-code/hook`          | Ingest a Grok hook payload.                 |
@@ -904,6 +910,111 @@ Runtime API documentation:
 
 The Swagger UI loads its static assets from `unpkg.com`; the OpenAPI JSON remains available without
 internet access.
+
+### Harness Runs
+
+`GET /v1/harnesses` lists the coding agents installed on this machine: the
+ones op can start (`opencode`, `claude`, `codex`) and the ones it only
+recognizes in panes (`grok`, `gemini`, `aider`, `copilot`). Each has its path,
+version, whether a run can use it (`launchable`), and if not, why (`detail`).
+tmux is listed too. op looks on its own `PATH` and then in the usual per-user
+install directories (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`,
+`~/n/bin`, and so on), since a service manager often starts it with a short
+`PATH`. For OpenCode it uses the first `opencode` or `opencode2` that is V2,
+because runs talk to OpenCode's background service through `opencode api`,
+which V1 does not have. The list is cached for 30 seconds; `?refresh=true`
+checks again.
+
+`POST /v1/runs` starts one agent on one prompt. A run executes the caller's
+prompt with the agent's permissions on this machine, so it is off until you
+enable it:
+
+```json
+{
+  "runs": {
+    "enabled": true,
+    "maxActive": 8,
+    "directory": ""
+  }
+}
+```
+
+`maxActive` (1 to 64, default 8) caps runs that have not been stopped.
+`directory` holds each run's state and scratch checkout; empty means a
+per-user directory under the system temp directory, so the OS clears anything
+a stop misses. Listing harnesses works whether or not runs are enabled.
+
+```sh
+curl -sS -X POST http://127.0.0.1:8787/v1/runs \
+  -H "Authorization: Bearer $OP_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "harness": "claude",
+    "model": "claude-opus-4-6",
+    "prompt": "Review PR 12 and leave comments.",
+    "project": {"ephemeral": true, "repo": "https://code.example.net/me/app", "ref": "refs/pull/12/head"}
+  }'
+```
+
+| Field        | Meaning |
+| ------------ | ------- |
+| `harness`    | `opencode`, `claude`, or `codex`. |
+| `prompt`     | The task, up to 64 KiB. |
+| `model`      | Passed to the harness. OpenCode takes `provider/model` with an optional `#variant`. Omitted means the harness's default. |
+| `visibility` | `hidden` (default) or `visible`. |
+| `project`    | Where the agent works; see below. Omitted means an empty scratch directory. |
+| `sessionId`  | Claude only: the `--session-id`. op makes one when it is omitted. |
+| `title`, `metadata` | OpenCode only: the session's title and metadata. op adds `opRun` with the run id. |
+| `addDirs`    | Claude only: extra directories it may read (`--add-dir`). |
+
+`project` is `{"id": "<op project id>"}` or `{"path": "/abs/dir"}` to work in
+place, or `{"ephemeral": true, ...}` for a scratch directory: a clone of
+`repo` (https, ssh, or `user@host:path`, at `ref`), a detached `git worktree`
+of `id` or `path` (at `ref`, default `HEAD`), or an empty directory. Stopping
+the run removes it unless `keep` is set. Git runs with prompts off and only
+the https and ssh protocols, so a clone that needs a password fails instead of
+hanging.
+
+The answer is `202 Accepted` with the run in `starting` and a `Location`
+header; preparing the directory and launching happen in the background, so
+poll `GET /v1/runs/{id}`. An `Idempotency-Key` header returns the first run
+when a request is retried. A refusal is `403` when runs are off, `409` when
+`maxActive` runs are active, and `503` when the harness, tmux, or (for a
+visible run) op's tmux session is missing.
+
+How a run is hosted:
+
+- **Claude and Codex** run in tmux on op's server (`tmux.socket`). A hidden run
+  gets a detached session of its own (`op-run-…`, from the run id), which the dashboard and
+  `/v1/tmux` do not list. A visible run is a window in op's session
+  (`tmux.session`), tagged with the project like any project window. The pane
+  stays after the agent exits so its exit status and last screen can be read.
+- **OpenCode** runs in its V2 background service. A hidden run's session is
+  archived and its push bell set to `none`; a visible run also opens a window
+  in op's session with the TUI attached.
+
+`GET /v1/runs/{id}` checks the run now; op also samples active runs every few
+seconds. `status` is `starting`, `running`, `idle` (the agent finished its
+turn), `blocked` (with `detail` such as `permission: …` or `approval: …`),
+`exited` (with `exitCode`), `stopped`, `failed` (the start failed and was
+cleaned up), or `unknown` (the pane is gone or could not be read). For tmux
+runs the state comes from the same agent detector as the dashboard, so it
+needs `agents.enabled`. The detector recognizes what it recognizes in any
+pane: Claude's first-run "trust this folder" question, for example, is not one
+of its patterns, so a run waiting on it reads `idle` once it has been quiet for
+`agents.idleAfter`. OpenCode runs read the session's activity, pending
+permissions, and questions from the service.
+
+`GET /v1/runs/{id}/output?limit=N` returns the pane's scrollback for a tmux
+run (default 200 lines), or the latest N OpenCode messages, newest first
+(default 20). `DELETE /v1/runs/{id}` closes the run's windows, interrupts an
+OpenCode session, and removes an ephemeral directory; `?keep=true|false`
+overrides the start request, and `?keep=false` on a stopped run removes a
+directory an earlier stop kept. A run that is still starting cannot be
+stopped yet.
+
+Runs are kept in `$XDG_STATE_HOME/op/runs.json` (or `~/.config/op/state/`).
+A run that was starting when op restarted reports `unknown`; stop it to clean
+up. Beyond 200 runs the oldest finished ones are forgotten.
 
 ### Restarting op serve
 

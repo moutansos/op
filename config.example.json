@@ -88,6 +88,11 @@
       }
     ]
   },
+  "runs": {
+    "enabled": false,
+    "maxActive": 8,
+    "directory": ""
+  },
   "server": {
     "enabled": false,
     "token": "",

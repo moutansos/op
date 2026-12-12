@@ -17,6 +17,7 @@ type rawConfig struct {
 	Notifications  *rawNotificationsConfig `json:"notifications"`
 	Server         *rawServerConfig        `json:"server"`
 	Actions        *rawActionsConfig       `json:"actions"`
+	Runs           *rawRunsConfig          `json:"runs"`
 	ProjectOpeners *[]ProjectOpener        `json:"projectOpeners"`
 	CustomEntries  *[]CustomEntry          `json:"customEntries"`
 	CustomCommands *[]CustomCommand        `json:"customCommands"`
@@ -92,6 +93,12 @@ type rawActionsConfig struct {
 	GUIEditors *bool `json:"guiEditors"`
 }
 
+type rawRunsConfig struct {
+	Enabled   *bool   `json:"enabled"`
+	MaxActive *int    `json:"maxActive"`
+	Directory *string `json:"directory"`
+}
+
 // Migrate applies defaults and maps legacy fields into the canonical in-memory shape.
 // It does not expand or validate paths; Load performs the complete pipeline.
 func Migrate(data []byte) (Config, []Warning, error) {
@@ -138,6 +145,7 @@ func Migrate(data []byte) (Config, []Warning, error) {
 	applyNotifications(&config.Notifications, raw.Notifications)
 	applyServer(&config.Server, raw.Server)
 	applyActions(&config.Actions, raw.Actions)
+	applyRuns(&config.Runs, raw.Runs)
 	if raw.ProjectOpeners != nil {
 		config.ProjectOpeners = *raw.ProjectOpeners
 		if config.ProjectOpeners == nil {
@@ -334,9 +342,24 @@ func applyActions(target *ActionsConfig, raw *rawActionsConfig) {
 	}
 }
 
+func applyRuns(target *RunsConfig, raw *rawRunsConfig) {
+	if raw == nil {
+		return
+	}
+	if raw.Enabled != nil {
+		target.Enabled = *raw.Enabled
+	}
+	if raw.MaxActive != nil {
+		target.MaxActive = *raw.MaxActive
+	}
+	if raw.Directory != nil {
+		target.Directory = *raw.Directory
+	}
+}
+
 func unknownFieldWarnings(root map[string]json.RawMessage) []Warning {
 	var warnings []Warning
-	collectUnknown(root, "", set("repoDirectory", "preferredShell", "tmux", "stats", "agents", "notifications", "server", "actions", "projectOpeners", "customEntries", "customCommands", "preferedShell", "wslRepoDirectory", "isServer"), &warnings)
+	collectUnknown(root, "", set("repoDirectory", "preferredShell", "tmux", "stats", "agents", "notifications", "server", "actions", "runs", "projectOpeners", "customEntries", "customCommands", "preferedShell", "wslRepoDirectory", "isServer"), &warnings)
 	collectObjectUnknown(root["tmux"], "tmux", set("session", "dashboardWindow", "socket", "shellPaneRows", "defaultProfile"), &warnings)
 	collectObjectUnknown(root["stats"], "stats", set("refreshInterval", "tmuxRefreshInterval", "gitRefreshInterval"), &warnings)
 	collectObjectUnknown(root["agents"], "agents", set("enabled", "quietAfter", "idleAfter", "scanLines", "definitions"), &warnings)
@@ -352,6 +375,7 @@ func unknownFieldWarnings(root map[string]json.RawMessage) []Warning {
 		collectObjectUnknown(serverObject["state"], "server.state", set("instanceId", "parentUrl", "parentEventsUrl", "parentToken", "refreshInterval", "heartbeatInterval", "staleAfter"), &warnings)
 	}
 	collectObjectUnknown(root["actions"], "actions", set("guiEditors"), &warnings)
+	collectObjectUnknown(root["runs"], "runs", set("enabled", "maxActive", "directory"), &warnings)
 	collectArrayUnknown(root["projectOpeners"], "projectOpeners", set("id", "name", "mode", "command", "runInPreferredShell"), "", nil, &warnings)
 	collectArrayUnknown(root["customEntries"], "customEntries", set("name", "paths"), "paths", set("win", "linux"), &warnings)
 	collectArrayUnknown(root["customCommands"], "customCommands", set("name", "command", "runInPreferredShell", "global"), "", nil, &warnings)

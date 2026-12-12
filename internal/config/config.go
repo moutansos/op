@@ -39,6 +39,7 @@ type Config struct {
 	Notifications  NotificationsConfig `json:"notifications"`
 	Server         ServerConfig        `json:"server"`
 	Actions        ActionsConfig       `json:"actions"`
+	Runs           RunsConfig          `json:"runs"`
 	ProjectOpeners []ProjectOpener     `json:"projectOpeners"`
 	CustomEntries  []CustomEntry       `json:"customEntries"`
 	CustomCommands []CustomCommand     `json:"customCommands"`
@@ -183,6 +184,18 @@ type StateConfig struct {
 	StaleAfter        Duration `json:"staleAfter,omitempty"`
 }
 
+// RunsConfig controls harness runs started through POST /v1/runs. A run
+// starts a coding agent on this machine with a prompt from the API caller,
+// so it is off until enabled. GET /v1/harnesses works either way.
+type RunsConfig struct {
+	Enabled bool `json:"enabled"`
+	// MaxActive caps runs that have not been stopped.
+	MaxActive int `json:"maxActive"`
+	// Directory holds each run's state and scratch checkout. Empty means a
+	// per-user directory under the system temp directory.
+	Directory string `json:"directory"`
+}
+
 type ActionsConfig struct {
 	GUIEditors bool `json:"guiEditors"`
 }
@@ -267,6 +280,7 @@ func Defaults() Config {
 			TokenFile: "~/.config/op/server-token",
 		},
 		Actions:        ActionsConfig{GUIEditors: false},
+		Runs:           RunsConfig{Enabled: false, MaxActive: 8},
 		ProjectOpeners: []ProjectOpener{{ID: "nvim", Name: "Neovim in tmux", Mode: domain.ProjectOpenModeTmux, Command: "nvim ."}},
 		CustomEntries:  make([]CustomEntry, 0),
 		CustomCommands: make([]CustomCommand, 0),
