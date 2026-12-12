@@ -20,6 +20,7 @@ type fakeRunner struct {
 	versions   map[string]string
 	paneDead   bool
 	exitCode   int
+	signal     int
 	paneGone   bool
 	noSession  bool
 	failOpen   error
@@ -68,11 +69,16 @@ func (f *fakeRunner) tmux(args []string) (Result, error) {
 		if f.paneGone {
 			return Result{}, errors.New("can't find pane: %3")
 		}
-		dead, status := "0", ""
+		dead, status, signal := "0", "", ""
 		if f.paneDead {
-			dead, status = "1", fmt.Sprint(f.exitCode)
+			dead = "1"
+			if f.signal > 0 {
+				signal = fmt.Sprint(f.signal)
+			} else {
+				status = fmt.Sprint(f.exitCode)
+			}
 		}
-		return Result{Stdout: dead + "\t" + status + "\t4242\tclaude\top-run\t" + f.runTag() + "\n"}, nil
+		return Result{Stdout: dead + "\t" + status + "\t" + signal + "\t4242\tclaude\t" + f.runTag() + "\top\trun\n"}, nil
 	case "capture-pane":
 		return Result{Stdout: f.screen}, nil
 	case "list-windows":

@@ -102,7 +102,7 @@ func (o openCode) hide(ctx context.Context, sessionID string) error {
 	if _, err := o.api(ctx, "patch", path, map[string]bool{"archived": true}); err != nil {
 		return fmt.Errorf("archive the OpenCode session: %w", err)
 	}
-	if _, err := o.api(ctx, "put", "/api/experimental/push/session/"+url.PathEscape(sessionID), map[string]string{"level": "none"}); err != nil && !strings.Contains(err.Error(), "404") {
+	if _, err := o.api(ctx, "put", "/api/experimental/push/session/"+url.PathEscape(sessionID), map[string]string{"level": "none"}); err != nil && !strings.Contains(err.Error(), "HTTP 404") {
 		return fmt.Errorf("silence the OpenCode session bell: %w", err)
 	}
 	return nil
@@ -176,8 +176,18 @@ func (o openCode) state(ctx context.Context, sessionID string) (openCodeState, e
 
 // messages returns the session's latest messages, newest first, as OpenCode
 // sends them.
+//
+// Messages carry tool output, so a page that is too large to read is asked
+// for again with fewer messages.
 func (o openCode) messages(ctx context.Context, sessionID string, limit int) (json.RawMessage, error) {
-	out, err := o.api(ctx, "get", "/api/session/"+url.PathEscape(sessionID)+"/message?limit="+strconv.Itoa(limit)+"&order=desc", nil)
+	var out string
+	var err error
+	for _, size := range []int{limit, min(limit, 25), min(limit, 5)} {
+		out, err = o.api(ctx, "get", "/api/session/"+url.PathEscape(sessionID)+"/message?limit="+strconv.Itoa(size)+"&order=desc", nil)
+		if err == nil || !strings.Contains(err.Error(), "output is over") {
+			break
+		}
+	}
 	if err != nil {
 		return nil, domain.NewError(domain.ErrorCodeDependency, "harness.output", "read the OpenCode session", err)
 	}

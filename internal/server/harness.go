@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/moutansos/op/internal/domain"
 	"github.com/moutansos/op/internal/harness"
@@ -23,6 +24,8 @@ type HarnessService interface {
 
 // A prompt may be 64 KiB, which is more than the default body limit.
 const maxRunBodyBytes = 256 << 10
+
+const stopTimeout = 2 * time.Minute
 
 // RunsResponse is returned by GET /v1/runs.
 type RunsResponse struct {
@@ -98,9 +101,8 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", "/v1/runs/"+url.PathEscape(run.ID))
 	if replayed {
 		w.Header().Set("Idempotency-Replayed", "true")
-		writeJSON(w, http.StatusOK, run)
-		return
 	}
+	// A replay answers like the first request, as replayed jobs do.
 	writeJSON(w, http.StatusAccepted, run)
 }
 
@@ -136,8 +138,10 @@ func (h *Handler) stopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A stop that has begun finishes even if the caller goes away, so a
-	// window is never left half closed.
-	run, err := h.options.Harness.Stop(context.WithoutCancel(r.Context()), id, keep)
+	// window is never left half closed, but it cannot hang forever.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), stopTimeout)
+	defer cancel()
+	run, err := h.options.Harness.Stop(ctx, id, keep)
 	if err != nil {
 		writeError(w, err)
 		return

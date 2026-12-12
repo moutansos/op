@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -35,9 +36,17 @@ func defaultRunRoot() string {
 
 // ensureRoot refuses a root that is a symlink or belongs to someone else,
 // since a shared temp directory lets another user plant one.
+//
+// A root op did not create is never changed: a configured runs.directory
+// that others can read is refused rather than chmodded behind the user's
+// back.
 func (w workspaces) ensureRoot() error {
-	if err := os.Mkdir(w.root, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create the run directory root: %w", err)
+	created := true
+	if err := os.Mkdir(w.root, 0o700); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("create the run directory root: %w", err)
+		}
+		created = false
 	}
 	info, err := os.Lstat(w.root)
 	if err != nil {
@@ -46,7 +55,13 @@ func (w workspaces) ensureRoot() error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || !ownedByMe(info) {
 		return fmt.Errorf("%s is not a directory owned by this user", w.root)
 	}
-	return os.Chmod(w.root, 0o700)
+	if created {
+		return os.Chmod(w.root, 0o700)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s can be read by other users; make it mode 700 to hold runs", w.root)
+	}
+	return nil
 }
 
 func (w workspaces) state(id string) string { return filepath.Join(w.root, id) }

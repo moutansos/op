@@ -29,8 +29,14 @@ func TestIntegrationTmuxRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(t.TempDir(), "tmux.sock")
+	// A #( ) job runs in the tmux client's directory, which is this
+	// process's, so a job that should never run would leave its marker here.
+	serverDir := t.TempDir()
+	t.Chdir(serverDir)
 	tmuxCmd := func(args ...string) string {
-		out, err := exec.Command(tmuxPath, append([]string{"-S", socket}, args...)...).CombinedOutput()
+		cmd := exec.Command(tmuxPath, append([]string{"-S", socket}, args...)...)
+		cmd.Dir = serverDir
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("tmux %v: %v %s", args, err, out)
 		}
@@ -103,13 +109,29 @@ func TestIntegrationTmuxRuns(t *testing.T) {
 		t.Errorf("stop should close the run's session")
 	}
 
-	t.Setenv("STUB_SLEEP", "30")
-	project := t.TempDir()
+	// New panes take their environment from the server, not from this test.
+	tmuxCmd("set-environment", "-g", "STUB_SLEEP", "30")
+	// tmux expands formats in -c; this directory must be entered, not run.
+	marker := filepath.Join(serverDir, "pwned")
+	project := filepath.Join(t.TempDir(), "p#(touch pwned)")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	visible, _, err := service.Start(context.Background(), StartRequest{Harness: Claude, Prompt: "x", Visibility: Visible, Project: &ProjectRequest{Path: project}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	visible = waitFor(visible.ID, StatusRunning)
+	time.Sleep(300 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a #( ) in the project path ran a command")
+	}
+	if current := strings.TrimSpace(tmuxCmd("display-message", "-p", "-t", visible.Target.PaneID, "#{pane_current_path}")); current != project {
+		t.Errorf("the run should start in %q, not %q", project, current)
+	}
+	if again, _ := service.Get(context.Background(), visible.ID); again.Status != StatusRunning {
+		t.Errorf("the visible stub should still be running: %+v", again)
+	}
 	if visible.Target.Kind != TargetTmuxWindow || !strings.Contains(tmuxCmd("list-windows", "-t", "=code:", "-F", "#{window_name}"), tmuxWindowName(visible.ID)) {
 		t.Errorf("a visible run should be a window in op's session: %+v", visible.Target)
 	}

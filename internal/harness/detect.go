@@ -196,13 +196,19 @@ func NewDetector(runner Runner) *Detector {
 
 // Inventory returns the harnesses on this machine. refresh skips the cache.
 // Runs fields are left for the caller to fill in.
+//
+// Detection does not stop when ctx does: the result is cached and shared, so
+// one caller going away must not leave every harness looking broken for the
+// next 30 seconds.
 func (d *Detector) Inventory(ctx context.Context, refresh bool) Inventory {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !refresh && !d.checked.IsZero() && d.now().Sub(d.checked) < d.ttl {
 		return cloneInventory(d.cached)
 	}
-	d.cached = d.detect(ctx)
+	detectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*versionTimeout)
+	defer cancel()
+	d.cached = d.detect(detectCtx)
 	d.checked = d.now()
 	return cloneInventory(d.cached)
 }
@@ -212,36 +218,51 @@ func cloneInventory(inventory Inventory) Inventory {
 	return inventory
 }
 
+// detect reads every version at once, since each one starts a program
+// that may take a few seconds.
 func (d *Detector) detect(ctx context.Context) Inventory {
 	dirs := d.dirs()
 	inventory := Inventory{CheckedAt: d.now().UTC()}
 	inventory.Tmux = Tool{Name: "tmux"}
 	if found := candidates(dirs, "tmux"); len(found) > 0 {
 		inventory.Tmux.Installed, inventory.Tmux.Path = true, found[0]
-		inventory.Tmux.Version, _ = d.version(ctx, found[0])
 	}
-	inventory.Harnesses = append(inventory.Harnesses, d.detectOpenCode(ctx, dirs))
+	tools := []Tool{{Name: OpenCode}}
 	for _, name := range []string{Claude, Codex} {
 		tool := Tool{Name: name, Via: ViaTmux}
 		if found := candidates(dirs, name); len(found) > 0 {
 			tool.Installed, tool.Path = true, found[0]
-			tool.Version, _ = d.version(ctx, found[0])
 			tool.Launchable = inventory.Tmux.Installed
 			if !tool.Launchable {
 				tool.Detail = "runs of " + name + " need tmux, which was not found"
 			}
 		}
-		inventory.Harnesses = append(inventory.Harnesses, tool)
+		tools = append(tools, tool)
 	}
 	for _, name := range detectOnly {
 		tool := Tool{Name: name}
 		if found := candidates(dirs, name); len(found) > 0 {
 			tool.Installed, tool.Path = true, found[0]
-			tool.Version, _ = d.version(ctx, found[0])
 			tool.Detail = "op recognizes " + name + " in tmux panes but does not start runs of it"
 		}
-		inventory.Harnesses = append(inventory.Harnesses, tool)
+		tools = append(tools, tool)
 	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); tools[0] = d.detectOpenCode(ctx, dirs) }()
+	if inventory.Tmux.Installed {
+		wg.Add(1)
+		go func() { defer wg.Done(); inventory.Tmux.Version, _ = d.version(ctx, inventory.Tmux.Path) }()
+	}
+	for i := 1; i < len(tools); i++ {
+		if !tools[i].Installed {
+			continue
+		}
+		wg.Add(1)
+		go func(tool *Tool) { defer wg.Done(); tool.Version, _ = d.version(ctx, tool.Path) }(&tools[i])
+	}
+	wg.Wait()
+	inventory.Harnesses = tools
 	return inventory
 }
 

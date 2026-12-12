@@ -50,8 +50,10 @@ const (
 	defaultMaxActive = 8
 	retainedRuns     = 200
 	launchTimeout    = 10 * time.Minute
-	checkTimeout     = 30 * time.Second
-	sampleInterval   = 3 * time.Second
+	// checkTimeout keeps a check inside the server's 30 second write timeout,
+	// so a slow harness gets an error answer rather than a dropped connection.
+	checkTimeout   = 20 * time.Second
+	sampleInterval = 3 * time.Second
 	// OpenCode runs are checked through three CLI calls, so less often.
 	openCodeSampleEvery = 4
 )
@@ -66,10 +68,19 @@ type Service struct {
 	wg         sync.WaitGroup
 
 	detectMu  sync.Mutex
-	detectors map[string]*agents.Detector
+	detectors map[string]*runDetector
 
 	mu   sync.Mutex
 	runs map[string]*Run
+	// corrupt is set when the runs file could not be read. It is moved
+	// aside on the first save rather than at load, so op serve --check
+	// leaves it alone.
+	corrupt bool
+}
+
+type runDetector struct {
+	mu       sync.Mutex
+	detector *agents.Detector
 }
 
 func New(opts Options) (*Service, error) {
@@ -107,7 +118,7 @@ func New(opts Options) (*Service, error) {
 		ctx:        ctx,
 		cancel:     cancel,
 		runs:       map[string]*Run{},
-		detectors:  map[string]*agents.Detector{},
+		detectors:  map[string]*runDetector{},
 	}
 	if err := s.load(); err != nil {
 		cancel()
@@ -185,15 +196,12 @@ func (s *Service) Start(ctx context.Context, in StartRequest, idempotencyKey str
 	}
 	s.mu.Lock()
 	if idempotencyKey != "" {
-		for _, run := range s.runs {
-			if run.IdempotencyKey != idempotencyKey {
-				continue
-			}
+		if existing, found := s.byKeyLocked(idempotencyKey); found {
 			s.mu.Unlock()
-			if run.Fingerprint != print {
+			if existing.Fingerprint != print {
 				return Run{}, false, domain.FieldError(domain.ErrorCodeConflict, op, "Idempotency-Key", "was already used for a different run")
 			}
-			return run.public(), true, nil
+			return existing.public(), true, nil
 		}
 	}
 	active := s.activeLocked()
@@ -242,13 +250,42 @@ func (s *Service) Start(ctx context.Context, in StartRequest, idempotencyKey str
 		s.mu.Unlock()
 		return Run{}, false, domain.NewError(domain.ErrorCodeDependency, op, "op is shutting down", nil)
 	}
-	s.runs[id] = &run
+	// The checks above ran without the lock, so check again: a concurrent
+	// request may have taken the key or the last slot meanwhile.
+	if idempotencyKey != "" {
+		if existing, found := s.byKeyLocked(idempotencyKey); found {
+			s.mu.Unlock()
+			if existing.Fingerprint != print {
+				return Run{}, false, domain.FieldError(domain.ErrorCodeConflict, op, "Idempotency-Key", "was already used for a different run")
+			}
+			return existing.public(), true, nil
+		}
+	}
+	if active := s.activeLocked(); active >= s.opts.MaxActive {
+		s.mu.Unlock()
+		return Run{}, false, domain.NewError(domain.ErrorCodeConflict, op, fmt.Sprintf("%d runs are active, the most this machine allows; stop one first", active), nil)
+	}
+	// The map gets its own copy: launch updates the stored run while this
+	// function still reads its local one.
+	stored := run.clone()
+	s.runs[id] = &stored
 	s.saveLocked()
 	s.wg.Add(1)
 	s.mu.Unlock()
 	s.logInfo("run starting", "run", id, "harness", req.Harness, "visibility", req.Visibility)
 	go s.launch(run, req, inventory)
 	return run.public(), false, nil
+}
+
+// byKeyLocked copies the run started with an idempotency key, so it can be
+// read after the lock is released.
+func (s *Service) byKeyLocked(key string) (Run, bool) {
+	for _, run := range s.runs {
+		if run.IdempotencyKey == key {
+			return run.clone(), true
+		}
+	}
+	return Run{}, false
 }
 
 func (s *Service) resolveProject(ctx context.Context, request ProjectRequest) (Project, error) {
@@ -303,11 +340,12 @@ func (s *Service) launch(run Run, req StartRequest, inventory Inventory) {
 		s.update(run.ID, func(stored *Run) {
 			stored.Status, stored.Detail = StatusRunning, ""
 			stored.Project, stored.Target = run.Project, run.Target
-			stored.StartedAt, stored.CheckedAt = &now, now
+			stored.StartedAt, stored.CheckedAt = &now, &now
 		})
 		s.logInfo("run started", "run", run.ID, "harness", run.Harness, "dir", run.Project.Path)
 		return
 	}
+	err = errors.New(domain.RedactURLUserInfo(err.Error()))
 	s.logWarn("run failed to start", "run", run.ID, "err", err)
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cleanupCancel()
@@ -337,10 +375,6 @@ func (s *Service) launchSteps(ctx context.Context, run *Run, req StartRequest, i
 	if run.Visibility == Visible {
 		session = s.opts.TmuxSession
 	}
-	projectID := ""
-	if run.Project.Kind == ProjectExisting {
-		projectID = run.Project.ID
-	}
 	if run.Harness == OpenCode {
 		oc := s.openCode(run.HarnessPath)
 		title := req.Title
@@ -366,7 +400,7 @@ func (s *Service) launchSteps(ctx context.Context, run *Run, req StartRequest, i
 			if err != nil {
 				return err
 			}
-			target, err := s.tmux(inventory).open(ctx, run.ID, session, dir, path, projectID)
+			target, err := s.tmux(inventory).open(ctx, run.ID, session, dir, path)
 			if err != nil {
 				return err
 			}
@@ -379,7 +413,7 @@ func (s *Service) launchSteps(ctx context.Context, run *Run, req StartRequest, i
 	if err != nil {
 		return err
 	}
-	target, err := s.tmux(inventory).open(ctx, run.ID, session, dir, path, projectID)
+	target, err := s.tmux(inventory).open(ctx, run.ID, session, dir, path)
 	if err != nil {
 		return err
 	}
@@ -463,16 +497,23 @@ func (s *Service) check(ctx context.Context, run Run) {
 	if status == StatusExited || status == StatusUnknown {
 		s.forgetDetector(run.ID)
 	}
+	detail = domain.RedactURLUserInfo(detail)
 	now := s.opts.Now().UTC()
-	s.update(run.ID, func(stored *Run) {
-		if !checkable(*stored) {
-			return
-		}
-		stored.Status, stored.Detail, stored.CheckedAt = status, detail, now
-		if exitCode != nil {
-			stored.ExitCode = exitCode
-		}
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stored, ok := s.runs[run.ID]
+	if !ok || !checkable(*stored) {
+		return
+	}
+	changed := stored.Status != status || stored.Detail != detail || (exitCode != nil && (stored.ExitCode == nil || *stored.ExitCode != *exitCode))
+	stored.Status, stored.Detail, stored.CheckedAt = status, detail, &now
+	if exitCode != nil {
+		stored.ExitCode = exitCode
+	}
+	// CheckedAt alone is not worth rewriting the file every few seconds.
+	if changed {
+		s.saveLocked()
+	}
 }
 
 func (s *Service) observe(ctx context.Context, run Run) (Status, string, *int) {
@@ -502,6 +543,12 @@ func (s *Service) observe(ctx context.Context, run Run) (Status, string, *int) {
 		return StatusUnknown, "could not read the run's pane: " + err.Error(), nil
 	}
 	if pane.Dead {
+		if pane.Signal > 0 {
+			// tmux leaves the status empty for a signal; report it the way a
+			// shell would.
+			code := 128 + pane.Signal
+			return StatusExited, fmt.Sprintf("killed by signal %d", pane.Signal), &code
+		}
 		code := pane.ExitCode
 		return StatusExited, fmt.Sprintf("exit status %d", code), &code
 	}
@@ -514,29 +561,36 @@ func (c paneCapturer) CapturePane(ctx context.Context, paneID string) (string, e
 	return c.tmux.visible(ctx, paneID)
 }
 
+// startupPrompts are questions Claude and Codex ask before they read a
+// directory they have not seen. No notification reports them and op's agent
+// detector does not know them, and every scratch directory is new.
+var startupPrompts = []struct{ text, detail string }{
+	{"Is this a project you created or one you trust", "trust prompt: claude is asking whether to trust the run directory"},
+	{"Do you trust the contents of this directory", "trust prompt: codex is asking whether to trust the run directory"},
+}
+
 // classify asks op's agent detector what the agent in a live pane is doing.
 // The detector compares successive samples, so a run reads as running until
 // it has been sampled twice.
 func (s *Service) classify(ctx context.Context, t tmux, run Run, pane paneState) (Status, string, *int) {
-	if s.opts.NewAgentDetector == nil {
+	if screen, err := t.visible(ctx, run.Target.PaneID); err == nil {
+		for _, prompt := range startupPrompts {
+			if strings.Contains(screen, prompt.text) {
+				return StatusBlocked, prompt.detail, nil
+			}
+		}
+	}
+	entry := s.detectorFor(run.ID)
+	if entry == nil {
 		return StatusRunning, "", nil
 	}
-	s.detectMu.Lock()
-	defer s.detectMu.Unlock()
-	detector := s.detectors[run.ID]
-	if detector == nil {
-		created, err := s.opts.NewAgentDetector()
-		if err != nil || created == nil {
-			return StatusRunning, "", nil
-		}
-		detector = created
-		s.detectors[run.ID] = detector
-	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 	panes := []agents.Pane{{
 		PaneID: run.Target.PaneID, WindowName: pane.WindowName, RootPID: pane.PID, Command: pane.Command,
 		Foreground: s.opts.Foreground(pane.PID),
 	}}
-	for _, state := range detector.Classify(ctx, s.opts.Now(), panes, paneCapturer{t}) {
+	for _, state := range entry.detector.Classify(ctx, s.opts.Now(), panes, paneCapturer{t}) {
 		switch state.Activity {
 		case domain.AgentActivityAwaitingInput, domain.AgentActivityIdle:
 			return StatusIdle, "", nil
@@ -547,6 +601,26 @@ func (s *Service) classify(ctx context.Context, t tmux, run Run, pane paneState)
 		}
 	}
 	return StatusRunning, "", nil
+}
+
+// detectorFor returns the run's own detector, making it on first use. Each
+// has its own lock, so a slow capture for one run does not hold up others.
+func (s *Service) detectorFor(id string) *runDetector {
+	if s.opts.NewAgentDetector == nil {
+		return nil
+	}
+	s.detectMu.Lock()
+	defer s.detectMu.Unlock()
+	if entry, ok := s.detectors[id]; ok {
+		return entry
+	}
+	detector, err := s.opts.NewAgentDetector()
+	if err != nil || detector == nil {
+		return nil
+	}
+	entry := &runDetector{detector: detector}
+	s.detectors[id] = entry
+	return entry
 }
 
 func (s *Service) forgetDetector(id string) {
@@ -694,7 +768,11 @@ func (s *Service) sample(ctx context.Context, tick int) {
 
 // Close cancels starts in flight and waits for their cleanup.
 func (s *Service) Close() {
+	// Under the lock, so a Start that is about to add to wg either sees the
+	// cancel or finishes adding first.
+	s.mu.Lock()
 	s.cancel()
+	s.mu.Unlock()
 	s.wg.Wait()
 }
 
@@ -715,11 +793,8 @@ func (s *Service) load() error {
 	}
 	var file runFile
 	if err := json.Unmarshal(data, &file); err != nil {
-		aside := s.opts.StatePath + ".bad"
-		if renameErr := os.Rename(s.opts.StatePath, aside); renameErr != nil {
-			return fmt.Errorf("parse runs %s: %w", s.opts.StatePath, err)
-		}
-		s.logWarn("runs file was unreadable and was moved aside", "path", aside, "err", err)
+		s.corrupt = true
+		s.logWarn("runs file is unreadable; it will be moved aside when a run is saved", "path", s.opts.StatePath, "err", err)
 		return nil
 	}
 	for _, run := range file.Runs {
@@ -739,6 +814,15 @@ func (s *Service) saveLocked() {
 	s.pruneLocked()
 	if s.opts.StatePath == "" {
 		return
+	}
+	if s.corrupt {
+		aside := s.opts.StatePath + ".bad"
+		if err := os.Rename(s.opts.StatePath, aside); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.logWarn("could not move the unreadable runs file aside; not saving over it", "path", s.opts.StatePath, "err", err)
+			return
+		}
+		s.corrupt = false
+		s.logWarn("unreadable runs file moved aside", "path", aside)
 	}
 	file := runFile{Runs: make([]Run, 0, len(s.runs))}
 	for _, run := range s.runs {

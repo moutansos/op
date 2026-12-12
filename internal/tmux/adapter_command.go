@@ -37,7 +37,7 @@ func newCommandClient(ctx context.Context, config ManagerConfig) (tmuxClient, bo
 			}
 			args := []string{"new-session", "-d", "-s", config.Session}
 			if config.StartDirectory != "" {
-				args = append(args, "-c", config.StartDirectory)
+				args = append(args, "-c", literalStartDirectory(config.StartDirectory))
 			}
 			dashboardPaneCommand, commandErr := buildPersistentShellCommand(linuxPersistentShell(config.PreferredShell), config.DashboardCommand)
 			if commandErr != nil {
@@ -142,7 +142,7 @@ func parseSessionRecords(output string) ([]sessionState, error) {
 func (c *commandClient) CreateSession(ctx context.Context, name, directory, shellCommand string) error {
 	args := []string{"new-session", "-d", "-s", name}
 	if directory != "" {
-		args = append(args, "-c", directory)
+		args = append(args, "-c", literalStartDirectory(directory))
 	}
 	if shellCommand != "" {
 		args = append(args, shellCommand)
@@ -185,7 +185,7 @@ func (c *commandClient) ListWindows(ctx context.Context, sessionName string) ([]
 func (c *commandClient) CreateWindow(ctx context.Context, sessionName, name, directory, shellCommand string) (string, error) {
 	args := []string{"new-window", "-d", "-P", "-F", "#{window_id}", "-t", sessionName, "-n", name}
 	if directory != "" {
-		args = append(args, "-c", directory)
+		args = append(args, "-c", literalStartDirectory(directory))
 	}
 	if shellCommand != "" {
 		args = append(args, shellCommand)
@@ -386,7 +386,7 @@ func parsePaneRecord(line string) (paneState, error) {
 func (c *commandClient) SplitPane(ctx context.Context, paneID, directory, shellCommand string) error {
 	args := []string{"split-window", "-v", "-t", paneID}
 	if directory != "" {
-		args = append(args, "-c", directory)
+		args = append(args, "-c", literalStartDirectory(directory))
 	}
 	if shellCommand != "" {
 		args = append(args, shellCommand)
