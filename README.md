@@ -141,8 +141,8 @@ Commands:
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
-| `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `P`. See [Pull Request Viewer](#pull-request-viewer).    |
-| `op projects [--json]`                                                        | List discovered projects and custom entries.                                                                                                                                                |
+| `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
+| `op projects [--json \| --select]`                                            | List discovered projects and custom entries, or use `--select` to open one interactively. Bound to tmux `prefix` + `P`; see [Menu Popup](#menu-popup).                                  |
 | `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` applies to tmux openers.                                                                                        |
 | `op clone <url> [--directory NAME] [--open] [--profile NAME]`                 | Clone an HTTPS, SSH, or SCP-style Git URL. `--profile` requires `--open`.                                                                                                                   |
 | `op new <name> [--open] [--profile NAME]`                                     | Initialize a repository under `repoDirectory`.                                                                                                                                              |
@@ -189,11 +189,18 @@ offer `choose-another-project` again. `--no-target` bypasses both targeted proje
 random-shell project selection, returning to the managed dashboard instead.
 
 `pull-requests` opens the [pull request viewer](#pull-request-viewer) for the project in the current
-terminal, the same viewer as `op pr` and the tmux `prefix` + `P` popup. It is left out for projects
+terminal, the same viewer as `op pr` and the tmux `prefix` + `R` popup. It is left out for projects
 `op` already knows are not Git repositories. For a folder whose state is unknown, the viewer itself
 reports that it is not inside a repository.
 
 ### Menu Popup
+
+Press `prefix` + `P` (`ctrl+b P` with tmux's default prefix) to open a searchable popup with the
+same project catalog as the dashboard. Type to filter, then press `enter` to open the highlighted
+project with the dashboard's default opener (Neovim in tmux by default). With a tmux opener, `op`
+focuses the project window and closes the popup. Press `tab` instead to choose another opener or
+action, or `esc` to close. This shortcut always starts at the project list, even inside a project
+window. Run `op projects --select` to use the same flow from a terminal.
 
 Inside the managed session, press `prefix` + `O` (`ctrl+b O` with tmux's default prefix) to run
 plain `op` in a popup over the focused pane, starting in that pane's directory. In a project window
@@ -202,10 +209,10 @@ project first. Actions such as `nvim` or `cd-here` run inside the popup, which c
 openers switch the client to the project window. If `op` fails before it starts, the popup stays
 open to show the error.
 
-`op` installs the binding when it reconciles the managed session, for example whenever the
-dashboard starts, and refreshes it when the session name or `op` executable changes. tmux key
-bindings are server-wide, so the binding checks the session name and does nothing in other
-sessions. Default tmux leaves `O` unbound; lowercase `o` stays `select-pane`.
+`op` installs the bindings automatically when it reconciles the managed session, for example when
+the dashboard starts. `P` is available across the same tmux server and replaces the old pull request
+shortcut. `O` checks the session name and does nothing in other sessions. Lowercase `p` and `o`
+keep their tmux defaults (`previous-window` and `select-pane`).
 
 Opening an existing project selects its healthy tagged window. `--new-instance` creates a suffixed
 additional window. A normal local `open` fast-forward pulls a clean Git worktree before opening it
@@ -256,13 +263,11 @@ screen stays visible until the repository is ready to open.
 ## Pull Request Viewer
 
 `op pr` links a workspace to its pull requests. It also appears as `pull-requests` in the plain `op`
-action menu. Press `prefix` + `P` (`ctrl+b P` with tmux's default
+action menu. Press `prefix` + `R` (`ctrl+b R` with tmux's default
 prefix) to open it in a popup over the focused pane. The popup starts in that pane's directory, so the
 window of a project or agent session shows that checkout's pull requests. `op` installs the binding
-on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree,
-and replaces any other `prefix` + `P` binding (for example tmux-logging's). Default tmux binds
-neither key; lowercase `p` stays `previous-window`. If `op pr` fails before it starts, the popup
-stays open to show the error.
+on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree.
+If `op pr` fails before it starts, the popup stays open to show the error.
 
 The viewer lists the repository's open pull requests with their check results, branches, author,
 and age. When one is open for the checked-out branch (matched by the branch it tracks, if any, and
@@ -729,8 +734,9 @@ After migration, rename old fields to the canonical spellings and remove ignored
 - When `tmux.socket` is explicit, current-pane targeting and client switching are rejected if `op`
   was invoked from a different tmux server.
 - Outside tmux, the session lock is released after resolving the exact target session/window IDs and
-  before the interactive attach blocks. Inside tmux, targeted select/switch/verification remains one
-  serialized transaction.
+  before the interactive attach blocks. Inside the managed session, `op` selects the window directly,
+  even when multiple clients are viewing the same pane. Switching from another session targets the
+  invoking client. Selection and switching are verified while holding the session lock.
 
 Project/session/window names and paths containing control characters or gotmux's `-:-` query
 separator are rejected. Session and dashboard names also cannot contain `:` or `.`. Project windows

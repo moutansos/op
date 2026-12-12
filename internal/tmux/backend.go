@@ -34,6 +34,8 @@ type paneState struct {
 type clientState struct {
 	Name       string
 	ActivePane string
+	PID        string
+	SessionID  string
 }
 
 type windowCreationVerificationError struct {

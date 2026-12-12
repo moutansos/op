@@ -1050,12 +1050,7 @@ func TestAttachOrSwitchUsesExplicitWritersAndVerifiesSwitch(t *testing.T) {
 	fake.clientSessions[invokingClient] = "external"
 	fake.clientSessions["/dev/pts/100"] = "observer"
 	fake.paneSessions[invokingPane] = "external"
-	manager.lookupEnv = func(key string) string {
-		if key == "TMUX" {
-			return "/tmp/tmux-1000/default,123,0"
-		}
-		return invokingPane
-	}
+	manager.lookupEnv = callerEnvironment("/tmp/tmux-1000/default,123,0", invokingPane)
 	if err := executeAttachOrSwitch(context.Background(), manager); err != nil {
 		t.Fatalf("AttachOrSwitch() switch error = %v", err)
 	}
@@ -1114,12 +1109,7 @@ func TestAttachOrSwitchRejectsMissingOrAmbiguousInvokingClient(t *testing.T) {
 				fake.clientSessions[client.Name] = "external"
 			}
 			manager := testManager(fake)
-			manager.lookupEnv = func(key string) string {
-				if key == "TMUX" {
-					return "/tmp/tmux-1000/default,123,0"
-				}
-				return "%99"
-			}
+			manager.lookupEnv = callerEnvironment("/tmp/tmux-1000/default,123,0", "%99")
 
 			err := executeAttachOrSwitch(context.Background(), manager)
 			assertCode(t, err, test.code)
@@ -1140,6 +1130,49 @@ func TestAttachOrSwitchRejectsMissingOrAmbiguousInvokingClient(t *testing.T) {
 	}
 }
 
+func TestPopupSwitchTargetsInvokingClientWhenPaneIsShared(t *testing.T) {
+	fake := managedFake()
+	fake.clients["invoking"] = &clientState{Name: "invoking", ActivePane: "%99", PID: "100"}
+	fake.clients["observer"] = &clientState{Name: "observer", ActivePane: "%99", PID: "200"}
+	fake.clientSessions["invoking"] = "external"
+	fake.clientSessions["observer"] = "external"
+	manager := testManager(fake)
+	env := callerEnvironment("/tmp/tmux-1000/default,123,0", "%99")
+	manager.lookupEnv = func(key string) string {
+		if key == popupClientPIDEnv {
+			return "100"
+		}
+		return env(key)
+	}
+
+	if err := executeAttachOrSwitch(context.Background(), manager); err != nil {
+		t.Fatalf("attach or switch from popup: %v", err)
+	}
+	if fake.clientSessions["invoking"] != "code" || fake.clientSessions["observer"] != "external" {
+		t.Fatalf("client sessions = %v", fake.clientSessions)
+	}
+}
+
+func TestAttachOrSwitchSelectsProjectWhenClientsShareTheManagedSession(t *testing.T) {
+	fake := managedFake()
+	project := fake.addWindow("project", 1, "project")
+	for _, pid := range []string{"100", "200"} {
+		fake.clients[pid] = &clientState{Name: "/dev/pts/8", ActivePane: "%99", PID: pid, SessionID: fake.session.ID}
+	}
+	fake.panicOn = "switch-client"
+	manager := testManager(fake)
+	manager.lookupEnv = callerEnvironment("/tmp/tmux-1000/default,123,0", "%99")
+
+	ctx := context.Background()
+	plan, err := manager.PrepareAttachOrSwitchTo(ctx, project.ID)
+	if err != nil || plan.Mode != AttachModeSelect || !plan.RequiresSessionLock() {
+		t.Fatalf("selection plan = %+v, error = %v", plan, err)
+	}
+	if err := manager.ExecuteAttachOrSwitch(ctx, plan); err != nil || !project.Active {
+		t.Fatalf("project active = %v, error = %v", project.Active, err)
+	}
+}
+
 func TestAttachOrSwitchDetectsSilentTargetedSwitch(t *testing.T) {
 	fake := managedFake()
 	const clientName = "/dev/pts/99"
@@ -1147,12 +1180,7 @@ func TestAttachOrSwitchDetectsSilentTargetedSwitch(t *testing.T) {
 	fake.clientSessions[clientName] = "external"
 	fake.silent["switch-client"] = true
 	manager := testManager(fake)
-	manager.lookupEnv = func(key string) string {
-		if key == "TMUX" {
-			return "/tmp/tmux-1000/default,123,0"
-		}
-		return "%99"
-	}
+	manager.lookupEnv = callerEnvironment("/tmp/tmux-1000/default,123,0", "%99")
 
 	assertCode(t, executeAttachOrSwitch(context.Background(), manager), domain.ErrorCodeDependency)
 	if fake.clientSessions[clientName] != "external" {
@@ -1611,26 +1639,22 @@ func TestEnsureTreeBindingUsesPrefixTAndRestoresSpace(t *testing.T) {
 	}
 }
 
-func TestEnsurePopupBindingsInstallsPullRequestViewerOnPrefixP(t *testing.T) {
+func TestEnsurePopupBindingsReplacesLegacyPrefixPAndMovesPullRequestsToR(t *testing.T) {
 	client := newFakeClient()
-	manager := newManager(ManagerConfig{TreeCommand: "/opt/op tree", PullRequestCommand: "/opt/op pr"}, client, false)
+	client.bindings["prefix:P"] = "bind-key -T prefix P display-popup -EE -d #{pane_current_path} -w 80% -h 80% /old/op pr"
+	manager := newManager(ManagerConfig{ProjectPickerCommand: "/opt/op projects --select", PullRequestCommand: "/opt/op pr"}, client, false)
 
 	if err := manager.ensurePopupBindings(context.Background()); err != nil {
 		t.Fatalf("ensure popup bindings: %v", err)
 	}
-	if got := client.bindings["prefix:P"]; !strings.Contains(got, "display-popup -EE -d #{pane_current_path} -w 80% -h 80% /opt/op pr") {
+	if got := client.bindings["prefix:P"]; !strings.Contains(got, `run-shell -C display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e 'OP_TMUX_POPUP_CLIENT_PID=#{client_pid}' -w 80% -h 80% '/opt/op projects --select'`) {
 		t.Fatalf("P binding = %q", got)
+	}
+	if got := client.bindings["prefix:R"]; !strings.Contains(got, "display-popup -EE -d #{pane_current_path} -w 80% -h 80% /opt/op pr") {
+		t.Fatalf("R binding = %q", got)
 	}
 	if got := client.bindings["prefix:p"]; got != "" {
 		t.Fatalf("p binding = %q, want tmux's previous-window left alone", got)
-	}
-
-	client.bindings["prefix:P"] = "bind-key -T prefix P display-popup -E -w 80% -h 80% /old/op pr"
-	if err := manager.ensurePopupBindings(context.Background()); err != nil {
-		t.Fatalf("refresh popup bindings: %v", err)
-	}
-	if got := client.bindings["prefix:P"]; !strings.Contains(got, "pane_current_path") {
-		t.Fatalf("stale P binding was not replaced: %q", got)
 	}
 }
 
@@ -1641,7 +1665,7 @@ func TestEnsurePopupBindingsInstallsMenuOnPrefixOForManagedSessionOnly(t *testin
 	if err := manager.ensurePopupBindings(context.Background()); err != nil {
 		t.Fatalf("ensure popup bindings: %v", err)
 	}
-	popup := `display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -w 80% -h 80% ` + quoteTmuxArgument("'/opt/my op' --config /c.json")
+	popup := `display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e 'OP_TMUX_POPUP_CLIENT_PID=#{client_pid}' -w 80% -h 80% ` + quoteTmuxArgument("'/opt/my op' --config /c.json")
 	want := "bind-key -T prefix O if-shell -F #{==:#{session_name},code} run-shell -C " + quoteTmuxArgument(popup)
 	if got := client.bindings["prefix:O"]; got != want {
 		t.Fatalf("O binding = %q, want %q", got, want)

@@ -55,6 +55,26 @@ func TestProjectSelectorViewKeepsColoredMetadataOnOneLine(t *testing.T) {
 	}
 }
 
+func TestProjectSelectorEnterOpensAndTabRequestsActions(t *testing.T) {
+	projects := []domain.Project{{ID: "1", Name: "alpha"}, {ID: "2", Name: "beta"}}
+	for _, test := range []struct {
+		name        string
+		keys        string
+		showActions bool
+	}{
+		{name: "enter", keys: "beta\r"},
+		{name: "tab", keys: "beta\t", showActions: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			selection, err := SelectProject(context.Background(), "open project", projects, true, strings.NewReader(test.keys), &output)
+			if err != nil || selection == nil || selection.Project.ID != "2" || selection.ShowActions != test.showActions {
+				t.Fatalf("SelectProject() = %+v, %v", selection, err)
+			}
+		})
+	}
+}
+
 func TestSelectorFiltersImmediatelyWithBubblesFuzzyRanking(t *testing.T) {
 	model := newSelectorModel("Actions", []Action{
 		{Name: "Shell", ID: "shell"},

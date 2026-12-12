@@ -25,6 +25,7 @@ const (
 	optionOwner           = "@op-owned"
 	optionDashboardPane   = "@op-dashboard-pane"
 	optionDashboardPID    = "@op-dashboard-pid"
+	popupClientPIDEnv     = "OP_TMUX_POPUP_CLIENT_PID"
 	defaultCleanupTimeout = 2 * time.Second
 )
 
@@ -36,8 +37,10 @@ type ManagerConfig struct {
 	StartDirectory   string
 	DashboardCommand string
 	TreeCommand      string
-	// PullRequestCommand runs in the prefix+P popup from the focused pane's directory.
+	// PullRequestCommand runs in the prefix+R popup from the focused pane's directory.
 	PullRequestCommand string
+	// ProjectPickerCommand runs in the prefix+P popup with the focused pane's context.
+	ProjectPickerCommand string
 	// MenuCommand runs in the prefix+O popup, which only the managed session
 	// binds, from the focused pane's directory with TMUX_PANE set to that pane.
 	MenuCommand    string
@@ -115,6 +118,9 @@ func newManager(config ManagerConfig, client tmuxClient, bootstrapped bool) *Man
 	}
 	if config.PullRequestCommand == "" {
 		config.PullRequestCommand = "op pr"
+	}
+	if config.ProjectPickerCommand == "" {
+		config.ProjectPickerCommand = "op projects --select"
 	}
 	if config.MenuCommand == "" {
 		config.MenuCommand = "op"
@@ -826,6 +832,7 @@ type AttachMode uint8
 const (
 	AttachModeInteractive AttachMode = iota + 1
 	AttachModeSwitch
+	AttachModeSelect
 )
 
 // AttachPlan captures targets while the application session lock is held.
@@ -837,7 +844,9 @@ type AttachPlan struct {
 	clientName string
 }
 
-func (p AttachPlan) RequiresSessionLock() bool { return p.Mode == AttachModeSwitch }
+func (p AttachPlan) RequiresSessionLock() bool {
+	return p.Mode == AttachModeSwitch || p.Mode == AttachModeSelect
+}
 
 // PrepareAttachOrSwitch validates the caller/server relationship and resolves
 // exact immutable targets without changing tmux state.
@@ -882,32 +891,45 @@ func (m *Manager) PrepareAttachOrSwitchTo(ctx context.Context, windowID string) 
 		}
 	}
 	plan = AttachPlan{Mode: AttachModeInteractive, sessionID: session.ID, windowID: targetID}
-	clientName := ""
 	if insideTmux {
+		popupClientPID := m.lookupEnv(popupClientPIDEnv)
 		clients, queryErr := m.client.ListClients(ctx)
 		if queryErr != nil {
 			return AttachPlan{}, m.failure(op, "list tmux clients", queryErr)
 		}
+		var caller clientState
+		matches := 0
+		allInManagedSession := true
 		for _, client := range clients {
-			if client.ActivePane != paneID {
+			matchesCaller := client.ActivePane == paneID
+			if popupClientPID != "" {
+				matchesCaller = client.PID == popupClientPID
+			}
+			if !matchesCaller {
 				continue
 			}
-			if clientName != "" {
-				return AttachPlan{}, domain.NewError(domain.ErrorCodeConflict, op, "invoking tmux client is ambiguous", nil)
-			}
-			clientName = client.Name
+			caller = client
+			matches++
+			allInManagedSession = allInManagedSession && client.SessionID == session.ID
 		}
-		if clientName == "" {
+		switch {
+		case matches == 0:
 			return AttachPlan{}, domain.NewError(domain.ErrorCodeNotFound, op, "invoking tmux client was not found", nil)
+		case allInManagedSession:
+			// Window selection is shared by clients in the same session.
+			plan.Mode = AttachModeSelect
+		case matches > 1:
+			return AttachPlan{}, domain.NewError(domain.ErrorCodeConflict, op, "invoking tmux client is ambiguous", nil)
+		default:
+			plan.Mode = AttachModeSwitch
+			plan.clientName = caller.Name
 		}
-		plan.Mode = AttachModeSwitch
-		plan.clientName = clientName
 	}
 	return plan, nil
 }
 
 // ExecuteAttachOrSwitch performs the prepared operation. Callers must retain
-// the session lock for switch plans and release it for interactive plans.
+// the session lock for selection and switch plans and release it for interactive plans.
 func (m *Manager) ExecuteAttachOrSwitch(ctx context.Context, plan AttachPlan) (err error) {
 	const op = "tmux.attach_or_switch"
 	defer m.recoverError(op, &err)
@@ -919,6 +941,10 @@ func (m *Manager) ExecuteAttachOrSwitch(ctx context.Context, plan AttachPlan) (e
 			return m.failure(op, "attach session", err)
 		}
 		return nil
+	}
+	if plan.Mode == AttachModeSelect {
+		_, err := m.selectWindow(ctx, plan.windowID)
+		return err
 	}
 	if plan.Mode != AttachModeSwitch || plan.clientName == "" {
 		return domain.NewError(domain.ErrorCodeInvalidArgument, op, "invalid prepared attach mode", nil)
@@ -1143,14 +1169,16 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		}
 	}
 
+	projectPopup := panePopupCommand(m.config.ProjectPickerCommand)
 	menuCommand, menuContains := m.menuBinding()
 	bindings := []struct {
 		table, key string
 		command    []string
 		contains   []string
 	}{
-		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: []string{"display-popup", m.config.TreeCommand}},
-		{table: "prefix", key: "P", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: []string{"display-popup", "pane_current_path", m.config.PullRequestCommand}},
+		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: append([]string{"display-popup"}, listKeysFragments(m.config.TreeCommand)...)},
+		{table: "prefix", key: "R", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: append([]string{"display-popup", "pane_current_path"}, listKeysFragments(m.config.PullRequestCommand)...)},
+		{table: "prefix", key: "P", command: []string{"run-shell", "-C", projectPopup}, contains: append([]string{"run-shell -C"}, listKeysFragments(projectPopup)...)},
 		{table: "prefix", key: "O", command: menuCommand, contains: menuContains},
 	}
 	for _, binding := range bindings {
@@ -1172,20 +1200,24 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 	return nil
 }
 
-// menuBinding opens MenuCommand in a popup over the focused pane. tmux key
-// tables are server-wide, so if-shell limits it to the managed session.
+// panePopupCommand opens a popup over the focused pane via run-shell -C.
 // Popups have no TMUX_PANE, and display-popup expands formats in neither -e
-// nor its command, so run-shell -C expands #{pane_id} first. The doubled
+// nor its command, so run-shell -C expands the pane and client IDs first.
+// The client PID lets op focus the invoking client when panes are shared. The doubled
 // ##{pane_current_path} survives that pass and display-popup -d expands it,
 // which keeps directories with quotes or spaces intact.
-//
+func panePopupCommand(command string) string {
+	return "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e '" + popupClientPIDEnv + "=#{client_pid}' -w 80% -h 80% " +
+		quoteTmuxArgument(strings.ReplaceAll(command, "#", "##"))
+}
+
+// menuBinding opens MenuCommand only in the managed session because tmux key
+// tables are server-wide.
 // contains holds the pieces of the binding that list-keys prints verbatim, so
 // a changed session name or op command replaces a stale binding.
 func (m *Manager) menuBinding() (command, contains []string) {
-	popup := "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -w 80% -h 80% " +
-		quoteTmuxArgument(strings.ReplaceAll(m.config.MenuCommand, "#", "##"))
 	condition := "#{==:#{session_name}," + escapeFormatLiteral(m.config.Session) + "}"
-	commands := "run-shell -C " + quoteTmuxArgument(popup)
+	commands := "run-shell -C " + quoteTmuxArgument(panePopupCommand(m.config.MenuCommand))
 	contains = append([]string{"if-shell"}, listKeysFragments(condition)...)
 	contains = append(contains, listKeysFragments(commands)...)
 	return []string{"if-shell", "-F", condition, commands}, contains

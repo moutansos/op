@@ -32,13 +32,22 @@ import (
 const chooseAnotherProjectID = "choose-another-project"
 
 // pullRequestsID is a selector-only action that opens the pull request viewer
-// for the project in the current terminal, like the tmux prefix+P popup.
+// for the project in the current terminal, like the tmux prefix+R popup.
 const pullRequestsID = "pull-requests"
 
 // openInSessionIDPrefix marks selector-only items that open the project with
 // a configured project opener in the managed session instead of running an
 // action in the current terminal.
 const openInSessionIDPrefix = "open-in-session:"
+
+type projectMenuMode uint8
+
+const (
+	projectActionsOnly projectMenuMode = iota
+	currentProjectActions
+	terminalActionsFirst
+	defaultOpenerFirst
+)
 
 func (r *runner) runLocal(ctx context.Context, args []string) error {
 	if len(args) == 0 {
@@ -89,14 +98,11 @@ func (r *runner) runDefault(ctx context.Context) error {
 			return err
 		}
 		if found {
-			// A Herdr workspace is already the project. Its menu stays inside that
-			// workspace: no shell action, and no opener that leaves for tmux or a
-			// separate application.
-			return r.runProjectMenu(ctx, service, project, true, false)
+			return r.runProjectMenu(ctx, service, project, currentProjectActions)
 		}
 	}
 	if !r.globals.noTarget {
-		return r.chooseProjectToOpen(ctx, service)
+		return r.chooseProjectToOpen(ctx, service, false)
 	}
 	ensured, err := service.EnsureMainSession(ctx)
 	if err != nil {
@@ -108,15 +114,19 @@ func (r *runner) runDefault(ctx context.Context) error {
 	return service.AttachOrSwitch(ctx)
 }
 
-// chooseProjectToOpen runs outside a project window: the chosen project's
-// menu offers actions in this terminal first and then the configured openers
-// that open it in the managed session.
-func (r *runner) chooseProjectToOpen(ctx context.Context, service Service) error {
-	project, err := r.selectProject(ctx, service, "open project")
-	if err != nil || project == nil {
+// chooseProjectToOpen starts at the catalog even when invoked from a project window.
+func (r *runner) chooseProjectToOpen(ctx context.Context, service Service, openDefault bool) error {
+	selection, err := r.selectProject(ctx, service, "open project", openDefault)
+	if err != nil || selection == nil {
 		return err
 	}
-	return r.runProjectMenu(ctx, service, *project, false, true)
+	if !openDefault {
+		return r.runProjectMenu(ctx, service, selection.Project, terminalActionsFirst)
+	}
+	if selection.ShowActions {
+		return r.runProjectMenu(ctx, service, selection.Project, defaultOpenerFirst)
+	}
+	return r.openInSession(ctx, service, selection.Project, r.config.Tmux.DefaultProfile)
 }
 
 func (r *runner) openInSession(ctx context.Context, service Service, project domain.Project, profile string) error {
@@ -168,30 +178,27 @@ func (r *runner) sessionOpenerActions() []tui.Action {
 	return actions
 }
 
-func (r *runner) selectProject(ctx context.Context, service Service, title string) (*domain.Project, error) {
+func (r *runner) selectProject(ctx context.Context, service Service, title string, allowActions bool) (*tui.ProjectSelection, error) {
 	projects, err := service.ListProjects(ctx)
 	if err != nil {
 		return nil, err
 	}
-	project, err := r.options.SelectProject(ctx, title, projects, r.options.Stdin, r.options.Stdout)
+	selection, err := r.options.SelectProject(ctx, title, projects, allowActions, r.options.Stdin, r.options.Stdout)
 	if err != nil {
 		return nil, domain.NewError(domain.CodeOf(err), "cli.project", "select project", err)
 	}
-	return project, nil
+	return selection, nil
 }
 
 func (r *runner) chooseAnotherProject(ctx context.Context, service Service) error {
-	project, err := r.selectProject(ctx, service, "choose project")
-	if err != nil || project == nil {
+	selection, err := r.selectProject(ctx, service, "choose project", false)
+	if err != nil || selection == nil {
 		return err
 	}
-	return r.runProjectMenu(ctx, service, *project, false, false)
+	return r.runProjectMenu(ctx, service, selection.Project, projectActionsOnly)
 }
 
-// runProjectMenu offers actions that run in the current terminal. allowSwitch
-// adds choose-another-project; includeOpeners appends the configured project
-// openers, which open the project in the managed session instead.
-func (r *runner) runProjectMenu(ctx context.Context, service Service, project domain.Project, allowSwitch, includeOpeners bool) error {
+func (r *runner) runProjectMenu(ctx context.Context, service Service, project domain.Project, menu projectMenuMode) error {
 	// Inside Herdr the workspace is the project, so a shell in this terminal and
 	// openers that cross into tmux or another application are not offered.
 	inHerdr := r.options.LookupEnv("HERDR_WORKSPACE_ID") != ""
@@ -205,7 +212,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if project.GitState != domain.GitStateNotRepository {
 		actions = append(actions, tui.Action{Name: "pull-requests", ID: pullRequestsID})
 	}
-	if allowSwitch {
+	if menu == currentProjectActions {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
 	}
 	for index, command := range r.config.CustomCommands {
@@ -214,11 +221,17 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		}
 		actions = append(actions, tui.Action{Name: strings.ToLower(command.Name), ID: command.Name})
 	}
-	if includeOpeners && !inHerdr {
+	includeOpeners := !inHerdr && (menu == terminalActionsFirst || menu == defaultOpenerFirst)
+	if includeOpeners {
 		for index := range actions {
 			actions[index].Description = "runs in this terminal"
 		}
-		actions = append(actions, r.sessionOpenerActions()...)
+		openers := r.sessionOpenerActions()
+		if menu == defaultOpenerFirst {
+			actions = append(openers, actions...)
+		} else {
+			actions = append(actions, openers...)
+		}
 	}
 	chosen, err := r.options.SelectAction(ctx, "actions for "+project.Name, actions, r.options.Stdin, r.options.Stdout)
 	if err != nil {
@@ -299,7 +312,7 @@ func (r *runner) runTree(ctx context.Context, args []string) error {
 }
 
 // runPullRequests opens the pull request viewer for the checkout containing
-// --directory, or the working directory. The tmux prefix+P popup starts it in
+// --directory, or the working directory. The tmux prefix+R popup starts it in
 // the focused pane's directory.
 func (r *runner) runPullRequests(ctx context.Context, args []string) error {
 	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op pr [--directory DIR]") }
@@ -713,10 +726,11 @@ func (r *runner) apiToken() (string, error) {
 }
 
 func (r *runner) runProjects(ctx context.Context, args []string) error {
-	var jsonOutput bool
-	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op projects [--json]") }
-	positionals, err := parseFlags("projects", args, map[string]optionKind{"--json": boolOption}, usage, func(set *flag.FlagSet) {
+	var jsonOutput, interactive bool
+	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op projects [--json | --select]") }
+	positionals, err := parseFlags("projects", args, map[string]optionKind{"--json": boolOption, "--select": boolOption}, usage, func(set *flag.FlagSet) {
 		set.BoolVar(&jsonOutput, "json", false, "write projects as JSON")
+		set.BoolVar(&interactive, "select", false, "open a project interactively")
 	})
 	if err != nil {
 		return err
@@ -724,9 +738,15 @@ func (r *runner) runProjects(ctx context.Context, args []string) error {
 	if len(positionals) != 0 {
 		return usageError("projects accepts no arguments")
 	}
+	if interactive && jsonOutput {
+		return usageError("projects --select and --json cannot be combined")
+	}
 	service, err := r.getService(ctx, "git")
 	if err != nil {
 		return err
+	}
+	if interactive {
+		return r.chooseProjectToOpen(ctx, service, true)
 	}
 	projects, err := service.ListProjects(ctx)
 	if err != nil {

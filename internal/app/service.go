@@ -101,6 +101,7 @@ type Options struct {
 	DashboardCommand        string
 	TreeCommand             string
 	PullRequestCommand      string
+	ProjectPickerCommand    string
 	MenuCommand             string
 	OperationLockDirectory  string
 	// GitStatusCachePath shares repository state between op processes. New
@@ -169,20 +170,21 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 	}
 	defaultOpener, _ := projectOpener(cfg, cfg.Tmux.DefaultProfile)
 	tmuxConfig := tmuxmanager.ManagerConfig{
-		Session:            cfg.Tmux.Session,
-		DashboardWindow:    cfg.Tmux.DashboardWindow,
-		Socket:             cfg.Tmux.Socket,
-		StartDirectory:     startDirectory,
-		DashboardCommand:   dashboardCommand,
-		TreeCommand:        treeCommand,
-		PullRequestCommand: pullRequestCommand,
-		MenuCommand:        options.MenuCommand,
-		EditorCommand:      defaultOpener.Command,
-		PreferredShell:     cfg.PreferredShell,
-		ShellPaneRows:      cfg.Tmux.ShellPaneRows,
-		DefaultProfile:     cfg.Tmux.DefaultProfile,
-		Output:             options.Output,
-		Error:              options.Error,
+		Session:              cfg.Tmux.Session,
+		DashboardWindow:      cfg.Tmux.DashboardWindow,
+		Socket:               cfg.Tmux.Socket,
+		StartDirectory:       startDirectory,
+		DashboardCommand:     dashboardCommand,
+		TreeCommand:          treeCommand,
+		PullRequestCommand:   pullRequestCommand,
+		ProjectPickerCommand: options.ProjectPickerCommand,
+		MenuCommand:          options.MenuCommand,
+		EditorCommand:        defaultOpener.Command,
+		PreferredShell:       cfg.PreferredShell,
+		ShellPaneRows:        cfg.Tmux.ShellPaneRows,
+		DefaultProfile:       cfg.Tmux.DefaultProfile,
+		Output:               options.Output,
+		Error:                options.Error,
 	}
 	tmux := newLazyTmux(func(callCtx context.Context) (TmuxManager, error) {
 		manager, err := tmuxmanager.New(callCtx, tmuxConfig)

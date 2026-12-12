@@ -33,17 +33,23 @@ var (
 // A nil action means the user canceled the selector.
 type Selector func(context.Context, string, []Action, io.Reader, io.Writer) (*Action, error)
 
-// ProjectSelector is the interactive project-selection boundary used by the CLI.
-// A nil project means the user canceled the selector.
-type ProjectSelector func(context.Context, string, []domain.Project, io.Reader, io.Writer) (*domain.Project, error)
+// ProjectSelection records the selected project and whether Tab requested its actions.
+type ProjectSelection struct {
+	Project     domain.Project
+	ShowActions bool
+}
+
+// ProjectSelector returns a nil selection when the user cancels.
+type ProjectSelector func(ctx context.Context, title string, projects []domain.Project, allowActions bool, input io.Reader, output io.Writer) (*ProjectSelection, error)
 
 // SelectAction runs an in-process fuzzy action selector in the alternate screen.
 func SelectAction(ctx context.Context, title string, actions []Action, input io.Reader, output io.Writer) (*Action, error) {
-	return selectItem(ctx, newSelectorModel(title, actions), input, output)
+	selected, _, err := selectItem(ctx, newSelectorModel(title, actions), input, output)
+	return selected, err
 }
 
 // SelectProject runs an in-process fuzzy project selector in the alternate screen.
-func SelectProject(ctx context.Context, title string, projects []domain.Project, input io.Reader, output io.Writer) (*domain.Project, error) {
+func SelectProject(ctx context.Context, title string, projects []domain.Project, allowActions bool, input io.Reader, output io.Writer) (*ProjectSelection, error) {
 	items := make([]Action, len(projects))
 	byID := make(map[string]domain.Project, len(projects))
 	for index, project := range projects {
@@ -52,7 +58,9 @@ func SelectProject(ctx context.Context, title string, projects []domain.Project,
 		items[index] = Action{Name: project.Name, ID: project.ID, Description: projectMetadata(project), Search: strings.Join(search, " ")}
 		byID[project.ID] = project
 	}
-	selected, err := selectItem(ctx, newSelectorModelFor(title, "projects", items), input, output)
+	model := newSelectorModelFor(title, "projects", items)
+	model.allowActions = allowActions
+	selected, showActions, err := selectItem(ctx, model, input, output)
 	if err != nil || selected == nil {
 		return nil, err
 	}
@@ -60,10 +68,10 @@ func SelectProject(ctx context.Context, title string, projects []domain.Project,
 	if !found {
 		return nil, nil
 	}
-	return &project, nil
+	return &ProjectSelection{Project: project, ShowActions: showActions}, nil
 }
 
-func selectItem(ctx context.Context, model selectorModel, input io.Reader, output io.Writer) (*Action, error) {
+func selectItem(ctx context.Context, model selectorModel, input io.Reader, output io.Writer) (*Action, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -80,14 +88,14 @@ func selectItem(ctx context.Context, model selectorModel, input io.Reader, outpu
 		tea.WithAltScreen(),
 	).Run()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	final, ok := result.(selectorModel)
 	if !ok || final.canceled || final.selected == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	selected := *final.selected
-	return &selected, nil
+	return &selected, final.showActions, nil
 }
 
 type selectorMatch struct {
@@ -96,17 +104,19 @@ type selectorMatch struct {
 }
 
 type selectorModel struct {
-	title    string
-	noun     string
-	actions  []Action
-	input    textinput.Model
-	matches  []selectorMatch
-	cursor   int
-	offset   int
-	width    int
-	height   int
-	selected *Action
-	canceled bool
+	title        string
+	noun         string
+	actions      []Action
+	input        textinput.Model
+	matches      []selectorMatch
+	cursor       int
+	offset       int
+	width        int
+	height       int
+	allowActions bool
+	selected     *Action
+	showActions  bool
+	canceled     bool
 }
 
 func newSelectorModel(title string, actions []Action) selectorModel {
@@ -150,12 +160,14 @@ func (m selectorModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc", "ctrl+c":
 			m.canceled = true
 			return m, tea.Quit
-		case "enter":
-			if len(m.matches) == 0 {
+		case "enter", "tab":
+			showActions := msg.Type == tea.KeyTab
+			if len(m.matches) == 0 || (showActions && !m.allowActions) {
 				return m, nil
 			}
 			selected := m.matches[m.cursor].action
 			m.selected = &selected
+			m.showActions = showActions
 			return m, tea.Quit
 		case "up", "ctrl+p":
 			m.move(-1)
@@ -246,6 +258,9 @@ func (m selectorModel) footer(width int) string {
 	help := "up/down move  enter select  esc close"
 	if width < 44 {
 		help = "enter select  esc close"
+	}
+	if m.allowActions {
+		help = "enter open  tab actions  esc close"
 	}
 	return dimStyle.Render(truncate(position+"  "+help, width))
 }

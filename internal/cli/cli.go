@@ -285,6 +285,7 @@ func (r *runner) getService(ctx context.Context, dependencies ...string) (Servic
 		DashboardCommand:        strings.Join(append(slices.Clone(baseArgs), "dashboard"), " "),
 		TreeCommand:             strings.Join(append(slices.Clone(baseArgs), "tree"), " "),
 		PullRequestCommand:      strings.Join(append(slices.Clone(baseArgs), "pr"), " "),
+		ProjectPickerCommand:    strings.Join(append(slices.Clone(baseArgs), "projects", "--select"), " "),
 		MenuCommand:             strings.Join(baseArgs, " "),
 		Output:                  r.options.Stdout,
 		Error:                   r.options.Stderr,
@@ -408,7 +409,7 @@ Commands:
                                     Manage op serve as a systemd user service
   notify install-claude|install-grok|install-codex|install-copilot
                                     Install agent hook plugins for notifications
-  projects [--json]                 List local projects
+  projects [--json | --select]       List local projects or open one interactively
   open <project ID or exact name>   Open a local project window
   clone <url> [--directory NAME] [--open]
   new <name> [--open]

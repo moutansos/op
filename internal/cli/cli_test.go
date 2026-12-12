@@ -265,7 +265,7 @@ func (r *testRuntime) options() Options {
 			}
 			return nil, nil
 		},
-		SelectProject: func(_ context.Context, title string, projects []domain.Project, input io.Reader, output io.Writer) (*domain.Project, error) {
+		SelectProject: func(_ context.Context, title string, projects []domain.Project, _ bool, input io.Reader, output io.Writer) (*tui.ProjectSelection, error) {
 			r.projectSelectorCalls++
 			r.projectSelectorTitle = title
 			r.projectSelectorProjects = append([]domain.Project(nil), projects...)
@@ -275,8 +275,7 @@ func (r *testRuntime) options() Options {
 			}
 			for _, project := range projects {
 				if project.ID == r.selectedProject {
-					selected := project
-					return &selected, nil
+					return &tui.ProjectSelection{Project: project}, nil
 				}
 			}
 			return nil, nil
@@ -328,10 +327,60 @@ func TestDefaultDispatchSelectsAndOpensProjectFromRandomShell(t *testing.T) {
 			if runtime.service.attachCalls != 1 || runtime.service.attachWindowID != "@7" || runtime.service.actionCalls != 0 {
 				t.Fatalf("attach calls=%d target=%q actions=%d", runtime.service.attachCalls, runtime.service.attachWindowID, runtime.service.actionCalls)
 			}
-			if runtime.appOptions.EnableRepositoryUpdates || runtime.appOptions.DashboardCommand != "/opt/op --config /config/config.json --no-repo-update dashboard" {
+			if runtime.appOptions.EnableRepositoryUpdates || runtime.appOptions.DashboardCommand != "/opt/op --config /config/config.json --no-repo-update dashboard" ||
+				runtime.appOptions.ProjectPickerCommand != "/opt/op --config /config/config.json --no-repo-update projects --select" {
 				t.Fatalf("app options = %+v", runtime.appOptions)
 			}
 		})
+	}
+}
+
+func TestProjectsSelectOpensDashboardDefaultAndFocusesChosenProject(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.lookup["TMUX"] = "inside"
+	runtime.service.current = domain.Project{ID: "p1", Name: "alpha"}
+	runtime.service.currentFound = true
+	chosen := domain.Project{ID: "p2", Name: "beta", Path: "/repos/beta"}
+	runtime.service.projects = []domain.Project{runtime.service.current, chosen}
+	runtime.selectedProject = chosen.ID
+	runtime.projectOpeners = []config.ProjectOpener{testOpeners()[1], testOpeners()[0]}
+	runtime.defaultProfile = "nvim"
+	runtime.service.openResult = domain.OpenProjectResult{
+		Project: chosen, Profile: "nvim", Mode: domain.ProjectOpenModeTmux,
+		Window: domain.TmuxWindow{ID: "@beta", Name: "beta"},
+	}
+
+	if code := Run(context.Background(), []string{"projects", "--select"}, runtime.options()); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+	}
+	if runtime.service.resolveCalls != 0 || runtime.projectSelectorCalls != 1 || len(runtime.projectSelectorProjects) != 2 {
+		t.Fatalf("resolved current project %d times; catalog selector got %v", runtime.service.resolveCalls, runtime.projectSelectorProjects)
+	}
+	if runtime.selectorCalls != 0 {
+		t.Fatalf("Enter opened the action menu %d times", runtime.selectorCalls)
+	}
+	if runtime.service.openRequest.ProjectID != chosen.ID || runtime.service.openRequest.Profile != "nvim" || runtime.service.attachWindowID != "@beta" || runtime.service.actionCalls != 0 {
+		t.Fatalf("open = %+v, attach = %q, terminal actions = %d", runtime.service.openRequest, runtime.service.attachWindowID, runtime.service.actionCalls)
+	}
+}
+
+func TestProjectsSelectCanChooseAnAlternateAction(t *testing.T) {
+	runtime := newTestRuntime()
+	project := domain.Project{ID: "p2", Name: "beta", Path: "/repos/beta"}
+	runtime.service.projects = []domain.Project{project}
+	runtime.selectedAction = "shell"
+	options := runtime.options()
+	options.SelectProject = func(_ context.Context, _ string, projects []domain.Project, allowActions bool, _ io.Reader, _ io.Writer) (*tui.ProjectSelection, error) {
+		if !allowActions || len(projects) != 1 {
+			t.Fatalf("project selector received allowActions=%v, projects=%v", allowActions, projects)
+		}
+		return &tui.ProjectSelection{Project: projects[0], ShowActions: true}, nil
+	}
+	if code := Run(context.Background(), []string{"projects", "--select"}, options); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+	}
+	if runtime.selectorTitle != "actions for beta" || runtime.service.actionRequest != (domain.RunProjectActionRequest{ProjectID: project.ID, Action: "shell"}) || runtime.service.openRequest.ProjectID != "" {
+		t.Fatalf("menu = %q, action = %+v, open = %+v", runtime.selectorTitle, runtime.service.actionRequest, runtime.service.openRequest)
 	}
 }
 

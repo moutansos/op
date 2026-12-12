@@ -550,7 +550,7 @@ func (c *commandClient) CurrentWindowName(ctx context.Context, paneID string) (s
 }
 
 func (c *commandClient) ListClients(ctx context.Context) ([]clientState, error) {
-	value, err := c.raw.run(ctx, "list-clients", "-F", "#{pane_id}")
+	value, err := c.raw.run(ctx, "list-clients", "-F", "#{client_pid} #{pane_id} #{session_id}")
 	if err != nil {
 		return nil, err
 	}
@@ -561,20 +561,30 @@ func (c *commandClient) ListClients(ctx context.Context) ([]clientState, error) 
 	lines := strings.Split(value, "\n")
 	clients := make([]clientState, 0, len(lines))
 	for _, line := range lines {
-		activePane := strings.TrimSuffix(line, "\r")
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("unexpected list-clients record")
+		}
+		pid, activePane, sessionID := fields[0], fields[1], fields[2]
+		if value, err := strconv.ParseUint(pid, 10, 32); err != nil || value == 0 {
+			return nil, fmt.Errorf("unexpected list-clients PID: %q", pid)
+		}
 		if err := validatePaneID(activePane); err != nil {
 			return nil, fmt.Errorf("unexpected list-clients pane identity: %w", err)
 		}
-		filter := fmt.Sprintf("#{==:#{pane_id},%s}", activePane)
+		if err := validateSessionID(sessionID); err != nil {
+			return nil, fmt.Errorf("unexpected list-clients session identity: %w", err)
+		}
+		filter := fmt.Sprintf("#{==:#{client_pid},%s}", pid)
 		name, err := c.raw.run(ctx, "list-clients", "-f", filter, "-F", "#{client_name}")
 		if err != nil {
 			return nil, err
 		}
 		name = trimOneLineEnding(name)
 		if name == "" {
-			return nil, fmt.Errorf("client for pane %s disappeared", activePane)
+			return nil, fmt.Errorf("client with PID %s disappeared", pid)
 		}
-		clients = append(clients, clientState{Name: name, ActivePane: activePane})
+		clients = append(clients, clientState{Name: name, ActivePane: activePane, PID: pid, SessionID: sessionID})
 	}
 	return clients, nil
 }
