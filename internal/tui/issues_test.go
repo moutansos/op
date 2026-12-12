@@ -100,6 +100,31 @@ func TestIssueCommentFailureKeepsDraftAndRefreshFailureDoesNotRepost(t *testing.
 	}
 }
 
+func TestIssueCancelDraftRestoresCommentReadFailure(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.readErr = errors.New("cannot load comments")
+	press(t, m, "enter", "c", "draft", "esc")
+	if view := plain(m); !strings.Contains(view, "cannot load comments") || strings.Contains(view, "Comments: 0") {
+		t.Fatalf("failed thread shown as empty:\n%s", view)
+	}
+	s.readErr = nil
+	press(t, m, "r")
+	if !strings.Contains(plain(m), "Comments: 0") {
+		t.Fatalf("missing empty state after retry:\n%s", plain(m))
+	}
+}
+
+func TestIssueReferencesAndHeadingsWrap(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.threads[17][0].Body = "#17 is related to a different issue\n## This is a long heading with more words"
+	m.Update(tea.WindowSizeMsg{Width: 24, Height: 20})
+	press(t, m, "j", "enter")
+	view := strings.Join(strings.Fields(plain(m)), " ")
+	if !strings.Contains(view, "#17 is related to a different issue This is a long heading with more words") {
+		t.Fatalf("lost comment text:\n%s", plain(m))
+	}
+}
+
 func TestIssuesIgnoreLateThreadAndClampScrollOnResize(t *testing.T) {
 	m, s := loadedIssues(t)
 	s.threads[22] = []pullrequest.IssueComment{{Body: "stale"}}

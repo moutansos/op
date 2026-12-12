@@ -474,7 +474,7 @@ func (m pullRequestModel) overviewLines(width int) []string {
 	return append(lines, markdownLines(body, max(10, width-4))...)
 }
 
-// markdownLines styles the common parts of a pull request description:
+// markdownLines styles the common parts of descriptions and comments:
 // headings, lists, task boxes, quotes, code, and bold text.
 func markdownLines(body string, width int) []string {
 	var lines []string
@@ -500,11 +500,14 @@ func markdownLines(body string, width int) []string {
 			continue
 		}
 		indent := strings.Repeat(" ", min(8, len(raw)-len(strings.TrimLeft(raw, " "))))
+		// A leading issue reference such as #17 is not a Markdown heading.
+		afterHashes := strings.TrimLeft(trimmed, "#")
+		hashes := len(trimmed) - len(afterHashes)
 		switch {
 		case trimmed == "":
 			lines = append(lines, "")
-		case strings.HasPrefix(trimmed, "#"):
-			lines = append(lines, "  "+prHeadingStyle.Render(strings.TrimSpace(strings.TrimLeft(trimmed, "#"))))
+		case hashes >= 1 && hashes <= 6 && (strings.HasPrefix(afterHashes, " ") || strings.HasPrefix(afterHashes, "\t")):
+			wrap(prHeadingStyle.Render(strings.TrimSpace(afterHashes)), indent)
 		case strings.HasPrefix(trimmed, "- [x] "), strings.HasPrefix(trimmed, "- [X] "), strings.HasPrefix(trimmed, "* [x] "):
 			wrap(inlineMarkdown(trimmed[6:]), indent+workingStyle.Render("✓ "))
 		case strings.HasPrefix(trimmed, "- [ ] "), strings.HasPrefix(trimmed, "* [ ] "):

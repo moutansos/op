@@ -39,9 +39,12 @@ func TestGiteaIssuesExcludePullsAndReadShortPages(t *testing.T) {
 	const list = "GET /api/v1/repos/mSyke/agents/issues?state=open&type=issues&limit=50&page="
 	const comments = "GET /api/v1/repos/mSyke/agents/issues/9/comments?limit=50&page="
 	const post = "POST /api/v1/repos/mSyke/agents/issues/9/comments"
+	pulls := `[` + strings.Repeat(`{"pull_request":{}},`, 49) + `{"pull_request":{}}]`
 	server := newFakeGitea(t, map[string]route{
-		list + "1":     {body: `[{"number":11,"pull_request":{}},{"number":9,"title":"Bug","user":{"login":"Dee"},"body":"Details"}]`},
-		list + "2":     {body: `[]`},
+		list + "1":     {body: pulls},
+		list + "2":     {body: pulls},
+		list + "3":     {body: `[{"number":11,"pull_request":{}},{"number":9,"title":"Bug","user":{"login":"Dee"},"body":"Details"}]`},
+		list + "4":     {body: `[]`},
 		comments + "1": {body: `[{"id":11,"body":"first"}]`},
 		comments + "2": {body: `[{"id":12,"body":"second","user":{"login":"Lee"}}]`},
 		comments + "3": {body: `[]`},

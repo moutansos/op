@@ -58,7 +58,8 @@ type issueModel struct {
 	cancelRead    context.CancelFunc
 	editor        textarea.Model
 	posting       bool
-	err           error
+	readErr       error
+	composeErr    error
 	notice        string
 	width, height int
 }
@@ -85,7 +86,7 @@ func (m *issueModel) selected() pullrequest.Issue {
 }
 
 func (m *issueModel) loadComments(posted bool) tea.Cmd {
-	m.loading, m.err = true, nil
+	m.loading, m.readErr = true, nil
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancelRead = cancel
 	service, w, number := m.service, m.snapshot.Workspace, m.selected().Number
@@ -109,7 +110,7 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case issuesLoadedMsg:
-		m.loading, m.err = false, msg.err
+		m.loading, m.readErr = false, msg.err
 		if msg.err == nil {
 			// Keep the selected number when new issues arrive on refresh.
 			if len(m.snapshot.Issues) > 0 {
@@ -129,7 +130,7 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.cancelRead()
-		m.loading, m.err = false, msg.err
+		m.loading, m.readErr = false, msg.err
 		if msg.err == nil {
 			m.comments = msg.comments
 			m.renderThread()
@@ -138,7 +139,7 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case issuePostedMsg:
-		m.posting, m.err = false, msg.err
+		m.posting, m.composeErr = false, msg.err
 		if msg.err == nil {
 			m.editor.Blur()
 			m.editor.Reset()
@@ -159,21 +160,21 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyEsc:
 			m.editor.Blur()
 			m.editor.Reset()
-			m.err = nil
+			m.composeErr = nil
 			return m, nil
 		case tea.KeyCtrlS:
 			body := m.editor.Value()
 			if strings.TrimSpace(body) == "" {
-				m.err = errors.New("Write a comment before posting.")
+				m.composeErr = errors.New("Write a comment before posting.")
 				return m, nil
 			}
-			m.posting, m.err = true, nil
+			m.posting, m.composeErr = true, nil
 			ctx, service, w, number := m.ctx, m.service, m.snapshot.Workspace, m.selected().Number
 			return m, func() tea.Msg {
 				return issuePostedMsg{service.AddIssueComment(ctx, w, number, body)}
 			}
 		}
-		m.err = nil
+		m.composeErr = nil
 	}
 	if m.editor.Focused() && !m.posting {
 		var cmd tea.Cmd
@@ -193,10 +194,10 @@ func (m *issueModel) key(key string) tea.Cmd {
 		}
 		m.cancelRead()
 		m.detail, m.loading, m.comments, m.lines = false, false, nil, nil
-		m.err, m.notice, m.scroll = nil, "", 0
+		m.readErr, m.notice, m.scroll = nil, "", 0
 	case "r":
 		if !m.loading {
-			m.notice, m.err = "", nil
+			m.notice, m.readErr = "", nil
 			if m.detail {
 				return m.loadComments(false)
 			}
@@ -211,7 +212,6 @@ func (m *issueModel) key(key string) tea.Cmd {
 		}
 	case "c":
 		if m.detail && !m.loading {
-			m.err, m.notice = nil, ""
 			m.editor.SetWidth(m.width)
 			m.editor.SetHeight(m.bodyHeight())
 			return m.editor.Focus()
@@ -273,38 +273,40 @@ func (m *issueModel) View() string {
 	subtitle := dimStyle.Render(fmt.Sprintf("Open issues: %d", len(m.snapshot.Issues)))
 	help := keyHints(m.width, "↑↓", "move", "enter", "open", "r", "refresh", "q", "quit")
 	var body []string
-	status := m.notice
+	notice, err := m.notice, m.readErr
+	status := notice
 	if m.detail {
 		issue := m.selected()
 		subtitle = prHeadingStyle.Render(fmt.Sprintf("#%d ", issue.Number)) + prBoldStyle.Render(issue.Title)
 		help = keyHints(m.width, "c", "comment", "esc", "back", "↑↓", "scroll", "r", "refresh", "g/G", "top/bottom", "q", "quit")
 		body = m.lines[m.scroll:min(len(m.lines), m.scroll+m.bodyHeight())]
 		if m.editor.Focused() {
+			notice, err = "", m.composeErr
 			body = strings.Split(m.editor.View(), "\n")
 			help = keyHints(m.width, "ctrl+s", "post", "esc", "cancel", "enter", "newline")
 			status = "New comment"
 		} else if m.loading {
 			status += " Loading comments…"
-		} else if status == "" && m.err == nil {
+		} else if status == "" && err == nil {
 			status = fmt.Sprintf("Comments: %d", len(m.comments))
 		}
 	} else if m.loading {
 		subtitle = "Loading issues…"
-	} else if len(m.snapshot.Issues) == 0 && m.err == nil {
+	} else if len(m.snapshot.Issues) == 0 && err == nil {
 		subtitle = "No open issues."
 	} else {
 		body = m.listLines()
 	}
 	if m.posting {
 		status, help = "Posting comment…", ""
-	} else if m.err != nil {
-		detail := m.err.Error()
+	} else if err != nil {
+		detail := err.Error()
 		var typed *domain.Error
-		if errors.As(m.err, &typed) && typed.Message != "" {
+		if errors.As(err, &typed) && typed.Message != "" {
 			detail = typed.Message
 		}
 		detail = domain.RedactURLUserInfo(ansi.Strip(detail))
-		status = errorStyle.Render(strings.TrimSpace(m.notice + " " + strings.Join(strings.Fields(detail), " ")))
+		status = errorStyle.Render(strings.TrimSpace(notice + " " + strings.Join(strings.Fields(detail), " ")))
 	}
 	lines := []string{header, subtitle}
 	lines = append(lines, body[:min(len(body), m.bodyHeight())]...)

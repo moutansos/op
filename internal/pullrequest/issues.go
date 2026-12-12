@@ -98,11 +98,13 @@ func (g githubForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
 
 func (g giteaForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
 	var issues []Issue
-	err := pages(100, func(page int) (int, error) {
+	// Some servers return pull requests despite type=issues. A page of
+	// only pulls neither exhausts the result nor counts toward the limit.
+	for page := 1; page <= giteaMaxPages && len(issues) < 100; page++ {
 		path := g.repoPath(w, fmt.Sprintf("/issues?state=open&type=issues&limit=%d&page=%d", giteaPageSize, page))
 		data, err := g.request(ctx, http.MethodGet, path, nil)
 		if err != nil {
-			return 0, g.fail(ctx, "issues.list", w.Repo, "list issues", err)
+			return nil, g.fail(ctx, "issues.list", w.Repo, "list issues", err)
 		}
 		var raw []struct {
 			Number      int
@@ -111,16 +113,18 @@ func (g giteaForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
 			PullRequest *struct{} `json:"pull_request"`
 		}
 		if err := json.Unmarshal(data, &raw); err != nil {
-			return 0, domain.NewError(domain.ErrorCodeInternal, "issues.list", "decode Gitea issues", err)
+			return nil, domain.NewError(domain.ErrorCodeInternal, "issues.list", "decode Gitea issues", err)
+		}
+		if len(raw) == 0 {
+			break
 		}
 		for _, item := range raw {
 			if item.PullRequest == nil && len(issues) < 100 {
 				issues = append(issues, Issue{Number: item.Number, Title: cleanLine(item.Title), Author: cleanLine(item.User.Login), Body: clean(item.Body)})
 			}
 		}
-		return len(raw), nil
-	})
-	return issues, err
+	}
+	return issues, nil
 }
 
 // The two REST APIs use the same comment fields. gh api --paginate writes
