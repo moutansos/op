@@ -445,6 +445,11 @@ The canonical file is JSON:
   "actions": {
     "guiEditors": false
   },
+  "runs": {
+    "enabled": false,
+    "maxActive": 8,
+    "directory": ""
+  },
   "projectOpeners": [
     {
       "id": "nvim",
@@ -945,10 +950,15 @@ enable it:
 }
 ```
 
-`maxActive` (1 to 64, default 8) caps runs that have not been stopped.
-`directory` holds each run's state and scratch checkout; empty means a
-per-user directory under the system temp directory, so the OS clears anything
-a stop misses. Listing harnesses works whether or not runs are enabled.
+`maxActive` (1 to 64, default 8) caps runs that have not been stopped. A run
+that has exited or become `unknown` still counts until it is stopped, since it
+may still have a pane or a directory to clean up. `directory` holds each run's
+state and scratch checkout; empty means a per-user directory under the system
+temp directory, so the OS clears anything a stop misses. That directory may be
+a tmpfs (clones then live in memory) and is subject to the system's temp
+cleanup; set `directory` to keep runs on disk. A `directory` op did not create
+must be owned by you and mode 700; op refuses it otherwise rather than change
+its permissions. Listing harnesses works whether or not runs are enabled.
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8787/v1/runs \
@@ -978,12 +988,13 @@ place, or `{"ephemeral": true, ...}` for a scratch directory: a clone of
 of `id` or `path` (at `ref`, default `HEAD`), or an empty directory. Stopping
 the run removes it unless `keep` is set. Git runs with prompts off and only
 the https and ssh protocols, so a clone that needs a password fails instead of
-hanging.
+hanging. A `repo` URL may name a user but not carry a password or token, since
+runs are listed and stored; use a git credential helper.
 
 The answer is `202 Accepted` with the run in `starting` and a `Location`
 header; preparing the directory and launching happen in the background, so
-poll `GET /v1/runs/{id}`. An `Idempotency-Key` header returns the first run
-when a request is retried. A refusal is `403` when runs are off, `409` when
+poll `GET /v1/runs/{id}`. An `Idempotency-Key` header returns the first run,
+again with `202` and `Idempotency-Replayed: true`, when a request is retried. A refusal is `403` when runs are off, `409` when
 `maxActive` runs are active, and `503` when the harness, tmux, or (for a
 visible run) op's tmux session is missing.
 
@@ -992,23 +1003,29 @@ How a run is hosted:
 - **Claude and Codex** run in tmux on op's server (`tmux.socket`). A hidden run
   gets a detached session of its own (`op-run-…`, from the run id), which the dashboard and
   `/v1/tmux` do not list. A visible run is a window in op's session
-  (`tmux.session`), tagged with the project like any project window. The pane
-  stays after the agent exits so its exit status and last screen can be read.
+  (`tmux.session`). It is not tagged with its project, so opening the project
+  still goes to its editor window. The pane stays after the agent exits so its
+  exit status and last screen can be read.
 - **OpenCode** runs in its V2 background service. A hidden run's session is
   archived and its push bell set to `none`; a visible run also opens a window
   in op's session with the TUI attached.
 
 `GET /v1/runs/{id}` checks the run now; op also samples active runs every few
 seconds. `status` is `starting`, `running`, `idle` (the agent finished its
-turn), `blocked` (with `detail` such as `permission: …` or `approval: …`),
-`exited` (with `exitCode`), `stopped`, `failed` (the start failed and was
-cleaned up), or `unknown` (the pane is gone or could not be read). For tmux
-runs the state comes from the same agent detector as the dashboard, so it
-needs `agents.enabled`. The detector recognizes what it recognizes in any
-pane: Claude's first-run "trust this folder" question, for example, is not one
-of its patterns, so a run waiting on it reads `idle` once it has been quiet for
-`agents.idleAfter`. OpenCode runs read the session's activity, pending
-permissions, and questions from the service.
+turn), `blocked` (with `detail` such as `permission: …`, `approval: …`, or
+`trust prompt: …`), `exited` (with `exitCode`; a signal reads `killed by
+signal N` with `128+N`), `stopped`, `failed` (the start failed and was cleaned
+up), or `unknown` (the pane is gone or could not be read). Claude and Codex ask
+whether to trust a directory they have not seen, which every scratch directory
+is; op recognizes those two questions and reports `blocked`. Otherwise tmux
+runs are classified by the same agent detector as the dashboard; with
+`agents.enabled` off they read `running` until they exit. OpenCode runs read
+the session's activity, pending permissions, and questions from the service.
+
+The agent and anything it starts (a tmux server, the OpenCode service) do not
+get `OP_API_TOKEN` or `OP_PARENT_TOKEN` from op's environment. A Claude or
+Codex prompt is on the agent's command line for the whole run, where other
+local users can read it in the process list; do not put secrets in prompts.
 
 `GET /v1/runs/{id}/output?limit=N` returns the pane's scrollback for a tmux
 run (default 200 lines), or the latest N OpenCode messages, newest first
@@ -1018,9 +1035,12 @@ overrides the start request, and `?keep=false` on a stopped run removes a
 directory an earlier stop kept. A run that is still starting cannot be
 stopped yet.
 
-Runs are kept in `$XDG_STATE_HOME/op/runs.json` (or `~/.config/op/state/`).
-A run that was starting when op restarted reports `unknown`; stop it to clean
-up. Beyond 200 runs the oldest finished ones are forgotten.
+Runs are kept in `$XDG_STATE_HOME/op/runs.json`, or `runs.json` under op's
+state directory in the user config directory (`~/.config/op/state/` on Linux,
+`~/Library/Application Support/op/state/` on macOS). A run that was starting
+when op restarted reports `unknown`; stop it to clean up. Beyond 200 runs the
+oldest stopped or failed ones are forgotten. An unreadable runs file is moved
+aside to `runs.json.bad` when the next run is saved.
 
 ### Restarting op serve
 

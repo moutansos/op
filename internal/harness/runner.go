@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -47,10 +48,26 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+// scrubbedEnv holds op's own credentials. A tmux server or OpenCode service
+// that a run starts keeps the environment it was started with, and every
+// agent under it would see them.
+var scrubbedEnv = []string{"OP_API_TOKEN", "OP_PARENT_TOKEN"}
+
+func environment(extra []string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if !slices.Contains(scrubbedEnv, name) {
+			env = append(env, entry)
+		}
+	}
+	return append(env, extra...)
+}
+
 func (ExecRunner) Run(ctx context.Context, command Command) (Result, error) {
 	cmd := exec.CommandContext(ctx, command.Path, command.Args...)
 	cmd.Dir = command.Dir
-	cmd.Env = append(os.Environ(), command.Env...)
+	cmd.Env = environment(command.Env)
 	cmd.WaitDelay = 5 * time.Second
 	var stdout, stderr cappedBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

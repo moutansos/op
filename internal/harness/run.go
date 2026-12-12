@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -107,7 +108,7 @@ type Run struct {
 	ExitCode    *int       `json:"exitCode,omitempty"`
 	CreatedAt   time.Time  `json:"createdAt"`
 	StartedAt   *time.Time `json:"startedAt,omitempty"`
-	CheckedAt   time.Time  `json:"checkedAt,omitempty"`
+	CheckedAt   *time.Time `json:"checkedAt,omitempty"`
 	StoppedAt   *time.Time `json:"stoppedAt,omitempty"`
 
 	// Fields kept for op itself.
@@ -127,6 +128,10 @@ func (r Run) clone() Run {
 	if r.StoppedAt != nil {
 		at := *r.StoppedAt
 		r.StoppedAt = &at
+	}
+	if r.CheckedAt != nil {
+		at := *r.CheckedAt
+		r.CheckedAt = &at
 	}
 	return r
 }
@@ -317,6 +322,13 @@ func validateRepo(repo string) error {
 		host, path, _ := strings.Cut(rest, "/")
 		if host == "" || strings.Trim(path, "/") == "" || strings.ContainsAny(repo, "?#") {
 			return bad
+		}
+		// A run's repo is returned by GET /v1/runs and kept in runs.json, so
+		// it must not hold a password or token.
+		if parsed, err := url.Parse(repo); err != nil {
+			return bad
+		} else if _, hasPassword := parsed.User.Password(); hasPassword {
+			return invalid("project.repo", "must not carry a password or token; use a git credential helper")
 		}
 		return nil
 	}

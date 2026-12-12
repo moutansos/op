@@ -92,3 +92,10 @@ func instanceName(base string, windows []taggedWindow) (string, error) {
 	}
 	return "", domain.NewError(domain.ErrorCodeConflict, "tmux.open_project_window", "could not allocate another window instance", nil)
 }
+
+// literalStartDirectory escapes a directory for tmux's -c, which tmux
+// expands as a format: a #( ) in a project's name would otherwise run a
+// command as op. ## is a literal #.
+func literalStartDirectory(directory string) string {
+	return strings.ReplaceAll(directory, "#", "##")
+}

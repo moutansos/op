@@ -80,7 +80,7 @@ func TestHarnessRoutes(t *testing.T) {
 		t.Errorf("start request: %+v %q", runs.started, runs.key)
 	}
 	replay := requestWithIdempotency(handler, http.MethodPost, "/v1/runs", `{"harness":"claude","prompt":"x"}`, testToken, "application/json", "replay")
-	if replay.Code != http.StatusOK || replay.Header().Get("Idempotency-Replayed") != "true" {
+	if replay.Code != http.StatusAccepted || replay.Header().Get("Idempotency-Replayed") != "true" {
 		t.Errorf("replay: %d %v", replay.Code, replay.Header())
 	}
 	if got := request(handler, http.MethodPost, "/v1/runs", `{"harness":"claude","prompt":"x","typo":1}`, testToken, "application/json"); got.Code != http.StatusBadRequest {

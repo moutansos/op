@@ -30,7 +30,12 @@ func harnessStatePath(lookupEnv func(string) string) (string, error) {
 func (r *runner) newHarnessService(service domain.Service, logger *slog.Logger) (*harness.Service, error) {
 	statePath, err := harnessStatePath(r.options.LookupEnv)
 	if err != nil {
-		return nil, domain.NewError(domain.ErrorCodeConfig, "cli.serve", "locate the runs file: "+err.Error(), err)
+		// Without runs there is nothing to keep, so a broken state path
+		// must not stop op serve.
+		if r.config.Runs.Enabled {
+			return nil, domain.NewError(domain.ErrorCodeConfig, "cli.serve", "locate the runs file: "+err.Error(), err)
+		}
+		statePath = ""
 	}
 	options := harness.Options{
 		Enabled:     r.config.Runs.Enabled,

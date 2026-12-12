@@ -1558,3 +1558,46 @@ func requireTmuxIntegration(t *testing.T) {
 		t.Skip("set OP_TMUX_INTEGRATION=1 to run isolated tmux integration tests")
 	}
 }
+
+func TestIntegrationProjectPathFormatsAreLiteral(t *testing.T) {
+	if os.Getenv("OP_TMUX_INTEGRATION") != "1" {
+		t.Skip("set OP_TMUX_INTEGRATION=1 to run isolated tmux integration tests")
+	}
+	executable, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux is not installed")
+	}
+	// tmux runs a #( ) job from -c in the client's directory, which is ours.
+	jobs := t.TempDir()
+	t.Chdir(jobs)
+	root := t.TempDir()
+	socket := integrationSocket(t, executable)
+	raw := rawTmux{executable: executable, socket: socket}
+	manager, err := New(context.Background(), ManagerConfig{
+		Session: "code", DashboardWindow: "op", Socket: socket, StartDirectory: root,
+		DashboardCommand: "sleep 300", EditorCommand: "sleep 300", PreferredShell: "sh",
+		ShellPaneRows: 10, DefaultProfile: "integration",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.EnsureMainSession(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "app#(touch pwned)")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := manager.OpenProjectWindow(context.Background(), OpenProjectWindowRequest{Project: domain.Project{ID: "app", Name: "app", Path: path, Kind: domain.ProjectKindCustomEntry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(jobs, "pwned")); err == nil {
+		t.Fatal("a #( ) in a project path ran a command")
+	}
+	current, err := raw.run(context.Background(), "display-message", "-p", "-t", opened.Window.ID, "#{pane_current_path}")
+	if err != nil || strings.TrimRight(current, "\n") != path {
+		t.Fatalf("pane directory = %q, %v; want %q", current, err, path)
+	}
+}
