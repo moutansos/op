@@ -41,6 +41,8 @@ type ManagerConfig struct {
 	TreeCommand      string
 	// PullRequestCommand runs in the prefix+R popup from the focused pane's directory.
 	PullRequestCommand string
+	// IssuesCommand runs in the prefix+I popup from the focused pane's directory.
+	IssuesCommand string
 	// ProjectPickerCommand runs in the prefix+P popup with the focused pane's context.
 	ProjectPickerCommand string
 	// MenuCommand runs in the prefix+O popup, which only the managed session
@@ -120,6 +122,9 @@ func newManager(config ManagerConfig, client tmuxClient, bootstrapped bool) *Man
 	}
 	if config.PullRequestCommand == "" {
 		config.PullRequestCommand = "op pr"
+	}
+	if config.IssuesCommand == "" {
+		config.IssuesCommand = "op issues"
 	}
 	if config.ProjectPickerCommand == "" {
 		config.ProjectPickerCommand = "op projects --select"
@@ -1173,13 +1178,22 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 
 	projectPopup := panePopupCommand(m.config.ProjectPickerCommand)
 	menuCommand, menuContains := m.menuBinding()
-	bindings := []struct {
+	type popupBinding struct {
 		table, key string
 		command    []string
 		contains   []string
-	}{
+	}
+	checkoutPopup := func(key, command string) popupBinding {
+		return popupBinding{
+			table: "prefix", key: key,
+			command:  []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", command},
+			contains: append([]string{"display-popup", "pane_current_path"}, listKeysFragments(command)...),
+		}
+	}
+	bindings := []popupBinding{
 		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: append([]string{"display-popup"}, listKeysFragments(m.config.TreeCommand)...)},
-		{table: "prefix", key: "R", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: append([]string{"display-popup", "pane_current_path"}, listKeysFragments(m.config.PullRequestCommand)...)},
+		checkoutPopup("R", m.config.PullRequestCommand),
+		checkoutPopup("I", m.config.IssuesCommand),
 		{table: "prefix", key: "P", command: []string{"run-shell", "-C", projectPopup}, contains: append([]string{"run-shell -C"}, listKeysFragments(projectPopup)...)},
 		{table: "prefix", key: "O", command: menuCommand, contains: menuContains},
 	}

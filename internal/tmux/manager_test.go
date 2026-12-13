@@ -1658,6 +1658,19 @@ func TestEnsurePopupBindingsReplacesLegacyPrefixPAndMovesPullRequestsToR(t *test
 	}
 }
 
+func TestEnsurePopupBindingsOpensIssuesInFocusedDirectory(t *testing.T) {
+	client := newFakeClient()
+	client.bindings["prefix:I"] = "bind-key -T prefix I display-popup -EE -d #{pane_current_path} -w 80% -h 80% op issues"
+	manager := newManager(ManagerConfig{IssuesCommand: "/opt/op --config /c.json issues"}, client, false)
+	if err := manager.ensurePopupBindings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := "bind-key -T prefix I display-popup -EE -d #{pane_current_path} -w 80% -h 80% /opt/op --config /c.json issues"
+	if got := client.bindings["prefix:I"]; got != want {
+		t.Fatalf("I binding = %q, want %q", got, want)
+	}
+}
+
 func TestEnsurePopupBindingsInstallsMenuOnPrefixOForManagedSessionOnly(t *testing.T) {
 	client := newFakeClient()
 	manager := newManager(ManagerConfig{Session: "code", MenuCommand: "'/opt/my op' --config /c.json"}, client, false)

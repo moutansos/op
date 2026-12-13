@@ -101,6 +101,7 @@ type Options struct {
 	DashboardCommand        string
 	TreeCommand             string
 	PullRequestCommand      string
+	IssuesCommand           string
 	ProjectPickerCommand    string
 	MenuCommand             string
 	OperationLockDirectory  string
@@ -177,6 +178,7 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 		DashboardCommand:     dashboardCommand,
 		TreeCommand:          treeCommand,
 		PullRequestCommand:   pullRequestCommand,
+		IssuesCommand:        options.IssuesCommand,
 		ProjectPickerCommand: options.ProjectPickerCommand,
 		MenuCommand:          options.MenuCommand,
 		EditorCommand:        defaultOpener.Command,

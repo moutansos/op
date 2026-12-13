@@ -902,6 +902,9 @@ func TestPopupCommandsCarryConfigPath(t *testing.T) {
 	if runtime.appOptions.PullRequestCommand != "/opt/op --config /config/config.json pr" {
 		t.Fatalf("pr command = %q", runtime.appOptions.PullRequestCommand)
 	}
+	if runtime.appOptions.IssuesCommand != "/opt/op --config /config/config.json issues" {
+		t.Fatalf("issues command = %q", runtime.appOptions.IssuesCommand)
+	}
 	if runtime.appOptions.MenuCommand != "/opt/op --config /config/config.json" {
 		t.Fatalf("menu command = %q", runtime.appOptions.MenuCommand)
 	}
