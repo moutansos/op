@@ -209,8 +209,18 @@ func (g githubForge) closeIssue(ctx context.Context, w Workspace, number int) er
 
 func (g giteaForge) closeIssue(ctx context.Context, w Workspace, number int) error {
 	path := g.repoPath(w, fmt.Sprintf("/issues/%d", number))
-	if _, err := g.request(ctx, http.MethodPatch, path, map[string]string{"state": "closed"}); err != nil {
+	data, err := g.request(ctx, http.MethodPatch, path, map[string]string{"state": "closed"})
+	if err != nil {
 		return g.fail(ctx, "issues.close", w.Ref(number), "close issue", err)
+	}
+	// A redirect can turn PATCH into GET and return a successful read of an
+	// unchanged issue. Only remove it from the list after a confirmed close.
+	var updated struct {
+		Number int
+		State  string
+	}
+	if err := json.Unmarshal(data, &updated); err != nil || updated.Number != number || updated.State != "closed" {
+		return domain.ResourceError(domain.ErrorCodeInternal, "issues.close", w.Ref(number), "Gitea did not confirm the close; refresh the issue list", err)
 	}
 	return nil
 }

@@ -124,6 +124,22 @@ func TestCloseIssueOnSelectedForge(t *testing.T) {
 	}
 }
 
+func TestGiteaCloseRequiresConfirmationForTheSelectedIssue(t *testing.T) {
+	const path = "/api/v1/repos/mSyke/agents/issues/"
+	server := newFakeGitea(t, map[string]route{
+		"PATCH " + path + "1": {status: 302, location: path + "1"},
+		"GET " + path + "1":   {body: `{"number":1,"state":"open"}`},
+		"PATCH " + path + "2": {body: `{"number":3,"state":"closed"}`},
+		"PATCH " + path + "3": {body: `invalid response`},
+	})
+	client := server.client(&fakeRunner{})
+	for _, number := range []int{1, 2, 3} {
+		if err := client.CloseIssue(t.Context(), giteaWorkspace, number); err == nil || !strings.Contains(err.Error(), "did not confirm") {
+			t.Fatalf("close #%d: expected an unconfirmed close, got %v", number, err)
+		}
+	}
+}
+
 func TestIssueValidationAndUnsupportedForge(t *testing.T) {
 	runner := &fakeRunner{}
 	client := NewWithRunner("/repos/op", runner, allowAll)
