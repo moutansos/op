@@ -15,8 +15,10 @@ func TestGitHubCIRunsAndDispatch(t *testing.T) {
 		"status":"completed","conclusion":"failure","actor":{"login":"Sam"},"created_at":"2026-12-01T01:02:03Z"}]}`}
 	responses[get+"runs/49078232694/jobs?per_page=100&page=1"] = response{output: `{"total_count":2,"jobs":[{"id":1,"name":"Build","status":"in_progress"}]}`}
 	responses[get+"runs/49078232694/jobs?per_page=100&page=2"] = response{output: `{"total_count":2,"jobs":[{"id":2,"name":"Test","status":"completed","conclusion":"failure"}]}`}
-	responses[get+"workflows?per_page=100&page=1"] = response{output: `{"total_count":2,"workflows":[{"state":"disabled_manually","path":".github/workflows/old.yml"}]}`}
-	responses[get+"workflows?per_page=100&page=2"] = response{output: `{"total_count":2,"workflows":[{"state":"active","name":"Release","path":".github/workflows/release.yml"}]}`}
+	responses[get+"workflows?per_page=100&page=1"] = response{output: `{"total_count":3,"workflows":[
+		{"state":"disabled_manually","path":".github/workflows/old.yml"},
+		{"state":"active","path":".github/workflows/unsafe\u001b[0m.yml"}]}`}
+	responses[get+"workflows?per_page=100&page=2"] = response{output: `{"total_count":3,"workflows":[{"state":"active","name":"Release","path":".github/workflows/release.yml"}]}`}
 	const post = "gh api --hostname github.com --method POST --input - repos/moutansos/op/actions/workflows/release.yml/dispatches"
 	responses[post] = response{}
 	runner := &fakeRunner{responses: responses}
@@ -47,18 +49,22 @@ func TestGitHubCIRunsAndDispatch(t *testing.T) {
 func TestGiteaCIRunJobIDsAndWorkflowFilenames(t *testing.T) {
 	ctx := t.Context()
 	const base = "/api/v1/repos/mSyke/agents/actions/"
-	const post = "POST " + base + "workflows/deploy%20now.yaml/dispatches"
+	const post = "POST " + base + "workflows/production%2Fdeploy%20now.yaml/dispatches"
 	server := newFakeGitea(t, map[string]route{
-		"GET " + base + "runs?limit=50":                {body: `{"workflow_runs":[{"id":92,"run_number":4,"path":"deploy now.yaml@refs/heads/main","status":"completed","conclusion":"success","started_at":"2026-12-01T01:02:03Z"}]}`},
+		"GET " + base + "runs?limit=50":                {body: `{"workflow_runs":[{"id":92,"run_number":4,"path":"production/deploy now.yaml@refs/heads/main","status":"completed","conclusion":"success","started_at":"2026-12-01T01:02:03Z"}]}`},
 		"GET " + base + "runs/92/jobs?limit=50&page=1": {body: `{"jobs":[{"id":73,"name":"Build"}]}`},
 		"GET " + base + "jobs/73":                      {body: `{"name":"Build","status":"completed","conclusion":"success"}`},
 		"GET " + base + "jobs/73/logs":                 {body: "hello"},
-		"GET " + base + "workflows":                    {body: `{"workflows":[{"id":"deploy now.yaml","path":".gitea/workflows/deploy now.yaml","state":"active"}]}`},
-		post:                                           {status: 204},
+		"GET " + base + "workflows": {body: `{"workflows":[
+			{"id":"deploy now.yaml","path":".gitea/workflows/deploy now.yaml","state":"active"},
+			{"id":"production/deploy now.yaml","path":".gitea/workflows/production/deploy now.yaml","state":"active"},
+			{"id":"unsafe\u202e.yaml","state":"active"},
+			{"id":"../bad.yaml","state":"active"}]}`},
+		post: {status: 204},
 	})
 	c := server.client(&fakeRunner{responses: gitWorkspace("git@code.msyke.dev:mSyke/agents.git", cleanMain)})
 	s, err := c.LoadCI(ctx)
-	if err != nil || len(s.Runs) != 1 || s.Runs[0].Workflow != "deploy now.yaml" || s.Runs[0].Branch != "main" || s.Runs[0].CreatedAt.IsZero() {
+	if err != nil || len(s.Runs) != 1 || s.Runs[0].Workflow != "production/deploy now.yaml" || s.Runs[0].Branch != "main" || s.Runs[0].CreatedAt.IsZero() {
 		t.Fatalf("runs: %+v, %v", s, err)
 	}
 	jobs, err := c.RunJobs(ctx, s.Workspace, s.Runs[0])
@@ -70,11 +76,11 @@ func TestGiteaCIRunJobIDsAndWorkflowFilenames(t *testing.T) {
 		t.Fatalf("job: %+v, %v", job, err)
 	}
 	flows, err := c.Workflows(ctx, s.Workspace)
-	if err != nil || len(flows) != 1 {
+	if err != nil || len(flows) != 2 || flows[0].ID != "deploy now.yaml" || flows[1].ID != "production/deploy now.yaml" {
 		t.Fatalf("workflows: %+v, %v", flows, err)
 	}
 	d := Dispatch{Ref: "main", Inputs: map[string]string{"dryRun": "true"}}
-	if err := c.Dispatch(ctx, s.Workspace, flows[0].ID, d); err != nil {
+	if err := c.Dispatch(ctx, s.Workspace, flows[1].ID, d); err != nil {
 		t.Fatal(err)
 	}
 	var sent Dispatch
@@ -127,7 +133,7 @@ func TestCIDispatchRejectsBadTargetsAndReportsFailure(t *testing.T) {
 		"POST /api/v1/repos/mSyke/agents/actions/workflows/test.yml/dispatches": {status: 422, body: `{"message":"missing workflow_dispatch"}`},
 	})
 	c := server.client(&fakeRunner{})
-	for _, id := range []string{"", "..", "foo/bar", "foo\r.yml"} {
+	for _, id := range []string{"", "..", "foo/bar", "foo\r.yml", "/deploy.yml", "x/../deploy.yml", "x//deploy.yml", "x/./deploy.yml"} {
 		if err := c.Dispatch(t.Context(), giteaWorkspace, id, Dispatch{Ref: "main"}); err == nil {
 			t.Fatalf("accepted workflow %q", id)
 		}

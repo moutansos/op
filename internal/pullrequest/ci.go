@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
@@ -26,7 +27,7 @@ type CISnapshot struct {
 	Runs      []CIRun
 }
 
-// Workflow.ID is an Actions workflow filename or an Azure pipeline ID.
+// Workflow.ID is a GitHub filename, Gitea workflow-relative path or Azure pipeline ID.
 type Workflow struct {
 	ID, Name string
 }
@@ -64,12 +65,24 @@ func (c *Client) Workflows(ctx context.Context, w Workspace) ([]Workflow, error)
 	return f.workflows(ctx, w)
 }
 
+// IDs are displayed as well as dispatched. Reject unsafe entries rather than
+// rewriting them, which could target a different workflow.
+func validWorkflowID(forge Forge, id string) bool {
+	if !fs.ValidPath(id) || id == "." || strings.Contains(id, `\`) || cleanLine(id) != id {
+		return false
+	}
+	if forge == ForgeAzureDevOps {
+		return true // The Azure adapter validates the numeric pipeline ID.
+	}
+	return (forge == ForgeGitea || !strings.Contains(id, "/")) && (path.Ext(id) == ".yml" || path.Ext(id) == ".yaml")
+}
+
 func (c *Client) Dispatch(ctx context.Context, w Workspace, workflow string, d Dispatch) error {
 	d.Ref = strings.TrimSpace(d.Ref)
 	if d.Ref == "" || d.Ref == "refs/heads/" || d.Ref == "refs/tags/" {
 		return domain.FieldError(domain.ErrorCodeInvalidArgument, "ci.dispatch", "ref", "enter a branch or tag")
 	}
-	if workflow == "" || workflow == "." || workflow == ".." || strings.ContainsAny(workflow, `/\`) || cleanLine(workflow) != workflow {
+	if !validWorkflowID(w.Forge, workflow) {
 		return domain.FieldError(domain.ErrorCodeInvalidArgument, "ci.dispatch", "workflow", "invalid workflow ID")
 	}
 	f, err := c.forge(ctx, w)
@@ -115,7 +128,7 @@ func (a actionRuns) list() []CIRun {
 		if r.Name == "" && r.Path != "" {
 			// Gitea reports workflow.yml@refs/heads/branch.
 			filename, ref, _ := strings.Cut(r.Path, "@refs/")
-			r.Name = path.Base(filename)
+			r.Name = strings.TrimPrefix(filename, ".github/workflows/")
 			if r.Branch == "" {
 				r.Branch = strings.TrimPrefix(ref, "heads/")
 			}
@@ -188,33 +201,22 @@ func actionJobs(ctx context.Context, w Workspace, run CIRun, param string, get f
 	return checks, nil
 }
 
-type actionWorkflows struct {
-	Total     int `json:"total_count"`
-	Workflows []struct{ Name, Path, State string }
-}
-
-func (a actionWorkflows) list() []Workflow {
-	var workflows []Workflow
-	for _, item := range a.Workflows {
-		// Both Actions APIs accept the filename. Exclude disabled and
-		// provider-managed entries such as dynamic/agents/... .
-		id := path.Base(item.Path)
-		if item.State != "active" || (path.Ext(id) != ".yml" && path.Ext(id) != ".yaml") {
-			continue
-		}
-		workflows = append(workflows, Workflow{ID: id, Name: cleanLine(item.Name)})
-	}
-	return workflows
-}
-
 func (g githubForge) workflows(ctx context.Context, w Workspace) ([]Workflow, error) {
 	var workflows []Workflow
 	for page, seen := 1, 0; ; page++ {
-		var result actionWorkflows
+		var result struct {
+			Total     int `json:"total_count"`
+			Workflows []struct{ Name, Path, State string }
+		}
 		if err := g.actions(ctx, w, fmt.Sprintf("workflows?per_page=100&page=%d", page), &result); err != nil {
 			return nil, err
 		}
-		workflows = append(workflows, result.list()...)
+		for _, item := range result.Workflows {
+			id, ok := strings.CutPrefix(item.Path, ".github/workflows/")
+			if item.State == "active" && ok && validWorkflowID(ForgeGitHub, id) {
+				workflows = append(workflows, Workflow{ID: id, Name: cleanLine(item.Name)})
+			}
+		}
 		seen += len(result.Workflows)
 		if len(result.Workflows) == 0 || seen >= result.Total {
 			return workflows, nil
@@ -223,9 +225,19 @@ func (g githubForge) workflows(ctx context.Context, w Workspace) ([]Workflow, er
 }
 
 func (g giteaForge) workflows(ctx context.Context, w Workspace) ([]Workflow, error) {
-	var result actionWorkflows
-	err := g.actions(ctx, w, "workflows", &result)
-	return result.list(), err
+	var result struct {
+		Workflows []struct{ ID, Name, State string }
+	}
+	if err := g.actions(ctx, w, "workflows", &result); err != nil {
+		return nil, err
+	}
+	var workflows []Workflow
+	for _, item := range result.Workflows {
+		if item.State == "active" && validWorkflowID(ForgeGitea, item.ID) {
+			workflows = append(workflows, Workflow{ID: item.ID, Name: cleanLine(item.Name)})
+		}
+	}
+	return workflows, nil
 }
 
 func (g githubForge) dispatch(ctx context.Context, w Workspace, id string, d Dispatch) error {
