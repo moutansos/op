@@ -142,7 +142,7 @@ Commands:
 | `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
-| `op issues [--directory DIR]`                                                 | Read and comment on open issues in the checkout containing `DIR` (default: the working directory). See [Issue Viewer](#issue-viewer).                                                       |
+| `op issues [--directory DIR]`                                                 | Create, read, and comment on issues in the checkout containing `DIR` (default: the working directory). See [Issue Viewer](#issue-viewer).                                                 |
 | `op projects [--json \| --select]`                                            | List discovered projects and custom entries, or use `--select` to open one interactively. Bound to tmux `prefix` + `P`; see [Menu Popup](#menu-popup).                                  |
 | `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` applies to tmux openers.                                                                                        |
 | `op clone <url> [--directory NAME] [--open] [--profile NAME]`                 | Clone an HTTPS, SSH, or SCP-style Git URL. `--profile` requires `--open`.                                                                                                                   |
@@ -267,6 +267,10 @@ Choose `issues` in a project's action menu or run `op issues` from a checkout to
 open issues. GitHub (including Enterprise) and Gitea use the same remote selection and credentials
 as the [pull request viewer](#pull-request-viewer). Azure DevOps work items belong to a project
 rather than a repository and are not available here.
+
+Press `n` in the list to create an issue. Enter a title, then use `tab` to switch between the title
+and optional multiline description. Press `ctrl+s` to create and open the issue, or `esc` to cancel.
+If creation fails, the form keeps your draft.
 
 Use `↑`/`↓` or `j`/`k` to select an issue and `enter` to read its description and comments.
 Scroll with the same keys or use `g`/`G` for the top or bottom. Press `c` to write a comment,

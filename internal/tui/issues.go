@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/moutansos/op/internal/domain"
@@ -17,6 +19,7 @@ import (
 
 type IssueService interface {
 	LoadIssues(context.Context) (pullrequest.IssueSnapshot, error)
+	CreateIssue(context.Context, pullrequest.Workspace, string, string) (pullrequest.Issue, error)
 	IssueComments(context.Context, pullrequest.Workspace, int) ([]pullrequest.IssueComment, error)
 	AddIssueComment(context.Context, pullrequest.Workspace, int, string) error
 }
@@ -43,6 +46,11 @@ type issueCommentsMsg struct {
 	err      error
 }
 
+type issueCreatedMsg struct {
+	issue pullrequest.Issue
+	err   error
+}
+
 type issuePostedMsg struct{ err error }
 
 type issueModel struct {
@@ -56,6 +64,7 @@ type issueModel struct {
 	scroll        int
 	loading       bool
 	cancelRead    context.CancelFunc
+	title         textinput.Model
 	editor        textarea.Model
 	posting       bool
 	readErr       error
@@ -65,12 +74,15 @@ type issueModel struct {
 }
 
 func newIssueModel(ctx context.Context, service IssueService) *issueModel {
+	title := textinput.New()
+	title.Prompt = "Title: "
+	title.Cursor.SetMode(cursor.CursorStatic)
 	editor := textarea.New()
 	editor.ShowLineNumbers = false
 	editor.Prompt = "│ "
 	editor.MaxHeight = 0
 	editor.Cursor.SetMode(cursor.CursorStatic)
-	return &issueModel{ctx: ctx, service: service, editor: editor, loading: true, width: 80, height: 24}
+	return &issueModel{ctx: ctx, service: service, title: title, editor: editor, loading: true, width: 80, height: 24}
 }
 
 func (m *issueModel) Init() tea.Cmd {
@@ -83,6 +95,12 @@ func (m *issueModel) Init() tea.Cmd {
 
 func (m *issueModel) selected() pullrequest.Issue {
 	return m.snapshot.Issues[m.cursor]
+}
+
+func (m *issueModel) openIssue() tea.Cmd {
+	m.detail = true
+	m.renderThread()
+	return m.loadComments(false)
 }
 
 func (m *issueModel) loadComments(posted bool) tea.Cmd {
@@ -101,8 +119,7 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		atBottom := m.scroll > 0 && m.scroll+m.bodyHeight() == len(m.lines)
 		m.width, m.height = max(1, msg.Width), max(1, msg.Height)
-		m.editor.SetWidth(m.width)
-		m.editor.SetHeight(m.bodyHeight())
+		m.sizeEditor()
 		if m.detail {
 			m.renderThread()
 			if atBottom {
@@ -138,11 +155,21 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.scroll = max(0, len(m.lines)-m.bodyHeight())
 			}
 		}
+	case issueCreatedMsg:
+		m.posting, m.composeErr = false, msg.err
+		if msg.err == nil {
+			m.resetEditor()
+			// The POST response is authoritative even if the list endpoint is stale.
+			issues := m.snapshot.Issues
+			m.snapshot.Issues = slices.Insert(issues[:min(len(issues), pullrequest.IssueListLimit-1)], 0, msg.issue)
+			m.cursor = 0
+			m.notice = fmt.Sprintf("Created #%d.", msg.issue.Number)
+			return m, m.openIssue()
+		}
 	case issuePostedMsg:
 		m.posting, m.composeErr = false, msg.err
 		if msg.err == nil {
-			m.editor.Blur()
-			m.editor.Reset()
+			m.resetEditor()
 			m.notice = "Comment posted."
 			return m, m.loadComments(true)
 		}
@@ -153,35 +180,84 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.posting {
 			return m, nil
 		}
-		if !m.editor.Focused() {
+		if !m.composing() {
 			return m, m.key(msg.String())
 		}
+		m.composeErr = nil
 		switch msg.Type {
 		case tea.KeyEsc:
-			m.editor.Blur()
-			m.editor.Reset()
-			m.composeErr = nil
+			m.resetEditor()
 			return m, nil
 		case tea.KeyCtrlS:
-			body := m.editor.Value()
-			if strings.TrimSpace(body) == "" {
-				m.composeErr = errors.New("Write a comment before posting.")
-				return m, nil
+			return m, m.submit()
+		case tea.KeyTab, tea.KeyShiftTab, tea.KeyEnter:
+			if m.title.Focused() {
+				m.title.Blur()
+				return m, m.editor.Focus()
 			}
-			m.posting, m.composeErr = true, nil
-			ctx, service, w, number := m.ctx, m.service, m.snapshot.Workspace, m.selected().Number
-			return m, func() tea.Msg {
-				return issuePostedMsg{service.AddIssueComment(ctx, w, number, body)}
+			if !m.detail && msg.Type != tea.KeyEnter {
+				m.editor.Blur()
+				return m, m.title.Focus()
 			}
 		}
-		m.composeErr = nil
 	}
-	if m.editor.Focused() && !m.posting {
+	if m.composing() && !m.posting {
 		var cmd tea.Cmd
-		m.editor, cmd = m.editor.Update(msg)
+		if m.title.Focused() {
+			m.title, cmd = m.title.Update(msg)
+		} else {
+			m.editor, cmd = m.editor.Update(msg)
+		}
 		return m, cmd
 	}
 	return m, nil
+}
+
+func (m *issueModel) composing() bool { return m.title.Focused() || m.editor.Focused() }
+
+func (m *issueModel) sizeEditor() {
+	height := m.bodyHeight()
+	if !m.detail {
+		m.title.Width = max(1, m.width-len(m.title.Prompt)-1)
+		m.title.SetCursor(m.title.Position())
+		height -= 2 // title and description label
+	}
+	m.editor.SetWidth(m.width)
+	m.editor.SetHeight(max(1, height))
+}
+
+func (m *issueModel) resetEditor() {
+	m.title.Blur()
+	m.title.Reset()
+	m.editor.Blur()
+	m.editor.Reset()
+	m.composeErr = nil
+}
+
+func (m *issueModel) submit() tea.Cmd {
+	ctx, service, w, body := m.ctx, m.service, m.snapshot.Workspace, m.editor.Value()
+	if !m.detail {
+		title := strings.TrimSpace(m.title.Value())
+		if title == "" {
+			m.composeErr = errors.New("Enter an issue title.")
+			m.editor.Blur()
+			return m.title.Focus()
+		}
+		m.posting = true
+		return func() tea.Msg {
+			issue, err := service.CreateIssue(ctx, w, title, body)
+			return issueCreatedMsg{issue, err}
+		}
+	}
+	if strings.TrimSpace(body) == "" {
+		m.composeErr = errors.New("Write a comment before posting.")
+		return nil
+	}
+	m.posting = true
+	number := m.selected().Number
+	return func() tea.Msg {
+		return issuePostedMsg{service.AddIssueComment(ctx, w, number, body)}
+	}
 }
 
 func (m *issueModel) key(key string) tea.Cmd {
@@ -206,14 +282,16 @@ func (m *issueModel) key(key string) tea.Cmd {
 		}
 	case "enter":
 		if !m.detail && !m.loading && len(m.snapshot.Issues) > 0 {
-			m.detail = true
-			m.renderThread()
-			return m.loadComments(false)
+			return m.openIssue()
+		}
+	case "n":
+		if !m.detail && !m.loading && m.readErr == nil {
+			m.sizeEditor()
+			return m.title.Focus()
 		}
 	case "c":
 		if m.detail && !m.loading {
-			m.editor.SetWidth(m.width)
-			m.editor.SetHeight(m.bodyHeight())
+			m.sizeEditor()
 			return m.editor.Focus()
 		}
 	default:
@@ -271,11 +349,17 @@ func (m *issueModel) listLines() []string {
 func (m *issueModel) View() string {
 	header := prAppBadge.Render("Issues") + "  " + prBoldStyle.Render(ansi.Strip(m.snapshot.Workspace.Repo))
 	subtitle := dimStyle.Render(fmt.Sprintf("Open issues: %d", len(m.snapshot.Issues)))
-	help := keyHints(m.width, "↑↓", "move", "enter", "open", "r", "refresh", "q", "quit")
+	help := keyHints(m.width, "n", "new issue", "enter", "open", "↑↓", "move", "r", "refresh", "q", "quit")
 	var body []string
 	notice, err := m.notice, m.readErr
 	status := notice
-	if m.detail {
+	if !m.detail && m.composing() {
+		subtitle = prHeadingStyle.Render("New issue")
+		body = []string{m.title.View(), dimStyle.Render("Description (optional)")}
+		body = append(body, strings.Split(m.editor.View(), "\n")...)
+		help = keyHints(m.width, "ctrl+s", "create", "tab", "switch field", "esc", "cancel")
+		err = m.composeErr
+	} else if m.detail {
 		issue := m.selected()
 		subtitle = prHeadingStyle.Render(fmt.Sprintf("#%d ", issue.Number)) + prBoldStyle.Render(issue.Title)
 		help = keyHints(m.width, "c", "comment", "esc", "back", "↑↓", "scroll", "r", "refresh", "g/G", "top/bottom", "q", "quit")
@@ -292,6 +376,10 @@ func (m *issueModel) View() string {
 		}
 	} else if m.loading {
 		subtitle = "Loading issues…"
+		help = keyHints(m.width, "q", "quit")
+	} else if err != nil {
+		help = keyHints(m.width, "r", "retry", "q", "quit")
+		body = m.listLines()
 	} else if len(m.snapshot.Issues) == 0 && err == nil {
 		subtitle = "No open issues."
 	} else {
@@ -299,6 +387,9 @@ func (m *issueModel) View() string {
 	}
 	if m.posting {
 		status, help = "Posting comment…", ""
+		if !m.detail {
+			status = "Creating issue…"
+		}
 	} else if err != nil {
 		detail := err.Error()
 		var typed *domain.Error

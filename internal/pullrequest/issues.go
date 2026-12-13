@@ -13,6 +13,8 @@ import (
 	"github.com/moutansos/op/internal/domain"
 )
 
+const IssueListLimit = 100
+
 type Issue struct {
 	Number int
 	Title  string
@@ -32,10 +34,28 @@ type IssueSnapshot struct {
 	Issues    []Issue
 }
 
+// GitHub and Gitea use the same REST fields for creating and returning issues.
+type issueDraft struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+type restIssue struct {
+	Number      int
+	Title, Body string
+	User        struct{ Login string }
+	PullRequest *struct{} `json:"pull_request"`
+}
+
+func (i restIssue) issue() Issue {
+	return Issue{Number: i.Number, Title: cleanLine(i.Title), Author: cleanLine(i.User.Login), Body: clean(i.Body)}
+}
+
 // Repository issues are optional: Azure Boards belongs to a project, not a repo.
 type issueForge interface {
 	forge
 	issues(context.Context, Workspace) ([]Issue, error)
+	createIssue(context.Context, Workspace, issueDraft) ([]byte, error)
 	comments(context.Context, Workspace, int) ([]IssueComment, error)
 	comment(context.Context, Workspace, int, string) error
 }
@@ -52,6 +72,28 @@ func (c *Client) LoadIssues(ctx context.Context) (IssueSnapshot, error) {
 	}
 	issues, err := f.issues(ctx, w)
 	return IssueSnapshot{Workspace: w, Issues: issues}, err
+}
+
+// CreateIssue uses the workspace the user was browsing, even if the checkout
+// has switched branches since the list was loaded.
+func (c *Client) CreateIssue(ctx context.Context, w Workspace, title, body string) (Issue, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Issue{}, domain.FieldError(domain.ErrorCodeInvalidArgument, "issues.create", "title", "an issue title is required")
+	}
+	f, err := c.issueForge(w)
+	if err != nil {
+		return Issue{}, err
+	}
+	data, err := f.createIssue(ctx, w, issueDraft{Title: title, Body: body})
+	if err != nil {
+		return Issue{}, err
+	}
+	var created restIssue
+	if err := json.Unmarshal(data, &created); err != nil || created.Number <= 0 {
+		return Issue{}, domain.NewError(domain.ErrorCodeInternal, "issues.create", "Issue accepted but number unknown. Refresh the list before retrying.", err)
+	}
+	return created.issue(), nil
 }
 
 func (c *Client) IssueComments(ctx context.Context, w Workspace, number int) ([]IssueComment, error) {
@@ -77,7 +119,7 @@ func (c *Client) AddIssueComment(ctx context.Context, w Workspace, number int, b
 }
 
 func (g githubForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
-	data, err := g.gh(ctx, w, "issue", "list", "--repo", ghRepo(w), "--state", "open", "--limit", "100", "--json", "number,title,author,body")
+	data, err := g.gh(ctx, w, "issue", "list", "--repo", ghRepo(w), "--state", "open", "--limit", strconv.Itoa(IssueListLimit), "--json", "number,title,author,body")
 	if err != nil {
 		return nil, commandError(ctx, "issues.list", w.Repo, "list issues", err)
 	}
@@ -100,18 +142,13 @@ func (g giteaForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
 	var issues []Issue
 	// Some servers return pull requests despite type=issues. A page of
 	// only pulls neither exhausts the result nor counts toward the limit.
-	for page := 1; page <= giteaMaxPages && len(issues) < 100; page++ {
+	for page := 1; page <= giteaMaxPages && len(issues) < IssueListLimit; page++ {
 		path := g.repoPath(w, fmt.Sprintf("/issues?state=open&type=issues&limit=%d&page=%d", giteaPageSize, page))
 		data, err := g.request(ctx, http.MethodGet, path, nil)
 		if err != nil {
 			return nil, g.fail(ctx, "issues.list", w.Repo, "list issues", err)
 		}
-		var raw []struct {
-			Number      int
-			Title, Body string
-			User        struct{ Login string }
-			PullRequest *struct{} `json:"pull_request"`
-		}
+		var raw []restIssue
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return nil, domain.NewError(domain.ErrorCodeInternal, "issues.list", "decode Gitea issues", err)
 		}
@@ -119,12 +156,36 @@ func (g giteaForge) issues(ctx context.Context, w Workspace) ([]Issue, error) {
 			break
 		}
 		for _, item := range raw {
-			if item.PullRequest == nil && len(issues) < 100 {
-				issues = append(issues, Issue{Number: item.Number, Title: cleanLine(item.Title), Author: cleanLine(item.User.Login), Body: clean(item.Body)})
+			if item.PullRequest == nil && len(issues) < IssueListLimit {
+				issues = append(issues, item.issue())
 			}
 		}
 	}
 	return issues, nil
+}
+
+func (g githubForge) createIssue(ctx context.Context, w Workspace, draft issueDraft) ([]byte, error) {
+	// Use stdin for both fields so private issue text stays out of process arguments.
+	payload, err := json.Marshal(draft)
+	if err != nil {
+		return nil, err
+	}
+	data, err := g.client.runner.Run(ctx, Command{
+		Directory: w.Directory, Name: "gh", Stdin: string(payload),
+		Args: []string{"api", "--hostname", w.Host, "--method", "POST", "--input", "-", "repos/" + w.Repo + "/issues"},
+	})
+	if err != nil {
+		return nil, commandError(ctx, "issues.create", w.Repo, "create issue", err)
+	}
+	return data, nil
+}
+
+func (g giteaForge) createIssue(ctx context.Context, w Workspace, draft issueDraft) ([]byte, error) {
+	data, err := g.request(ctx, http.MethodPost, g.repoPath(w, "/issues"), draft)
+	if err != nil {
+		return nil, g.fail(ctx, "issues.create", w.Repo, "create issue", err)
+	}
+	return data, nil
 }
 
 // The two REST APIs use the same comment fields. gh api --paginate writes

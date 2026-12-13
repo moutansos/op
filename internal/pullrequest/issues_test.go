@@ -69,11 +69,47 @@ func TestGiteaIssuesExcludePullsAndReadShortPages(t *testing.T) {
 	}
 }
 
-func TestIssueCommentValidationAndUnsupportedForge(t *testing.T) {
+func TestCreateGitHubIssueTargetsWorkspaceAndKeepsDraftOffCommandLine(t *testing.T) {
+	const cmd = "gh api --hostname github.example.com --method POST --input - repos/acme/tools/issues"
+	runner := &fakeRunner{responses: map[string]response{
+		cmd: {output: `{"number":23,"title":"New\nissue","body":"hello\r\nworld\u001b","user":{"login":"sam"}}`},
+	}}
+	client := NewWithRunner("/repos/tools", runner, allowAll)
+	w := Workspace{Forge: ForgeGitHub, Host: "github.example.com", Repo: "acme/tools"}
+	const body = "line one\n\"line two\""
+	created, err := client.CreateIssue(t.Context(), w, " --new issue ", body)
+	if err != nil || created != (Issue{Number: 23, Title: "New issue", Body: "hello\nworld", Author: "sam"}) {
+		t.Fatalf("issue = %+v, err = %v", created, err)
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(runner.stdin), &sent); err != nil || sent["title"] != "--new issue" || sent["body"] != body {
+		t.Fatalf("issue payload = %q, err = %v", runner.stdin, err)
+	}
+}
+
+func TestCreateGiteaIssueWithTitleOnly(t *testing.T) {
+	const post = "POST /api/v1/repos/mSyke/agents/issues"
+	server := newFakeGitea(t, map[string]route{
+		post: {status: 201, body: `{"number":42,"title":"A bug","user":{"login":"ben"}}`},
+	})
+	client := server.client(&fakeRunner{})
+	issue, err := client.CreateIssue(t.Context(), giteaWorkspace, "A bug", "")
+	if err != nil || issue.Number != 42 || issue.Title != "A bug" || issue.Author != "ben" {
+		t.Fatalf("issue = %+v, err = %v", issue, err)
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(server.bodies[post]), &sent); err != nil || sent["title"] != "A bug" || sent["body"] != "" {
+		t.Fatalf("issue payload = %q, err = %v", server.bodies[post], err)
+	}
+}
+
+func TestIssueValidationAndUnsupportedForge(t *testing.T) {
 	runner := &fakeRunner{}
 	client := NewWithRunner("/repos/op", runner, allowAll)
 	ctx := context.Background()
+	_, titleErr := client.CreateIssue(ctx, githubWorkspace, " \n", "body")
 	for _, err := range []error{
+		titleErr,
 		client.AddIssueComment(ctx, githubWorkspace, 0, "body"),
 		client.AddIssueComment(ctx, githubWorkspace, 1, " \n"),
 	} {

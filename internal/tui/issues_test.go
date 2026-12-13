@@ -15,11 +15,20 @@ type fakeIssues struct {
 	issues           []pullrequest.Issue
 	threads          map[int][]pullrequest.IssueComment
 	reads, posts     int
+	creates          int
 	readErr, postErr error
 }
 
 func (s *fakeIssues) LoadIssues(context.Context) (pullrequest.IssueSnapshot, error) {
 	return pullrequest.IssueSnapshot{Workspace: pullrequest.Workspace{Repo: "org/repo"}, Issues: s.issues}, nil
+}
+
+func (s *fakeIssues) CreateIssue(_ context.Context, w pullrequest.Workspace, title, body string) (pullrequest.Issue, error) {
+	s.creates++
+	if w.Repo != "org/repo" {
+		return pullrequest.Issue{}, errors.New("wrong repository")
+	}
+	return pullrequest.Issue{Number: 23, Title: title, Body: body, Author: "me"}, s.postErr
 }
 
 func (s *fakeIssues) IssueComments(_ context.Context, _ pullrequest.Workspace, number int) ([]pullrequest.IssueComment, error) {
@@ -47,6 +56,56 @@ func loadedIssues(t *testing.T) (*issueModel, *fakeIssues) {
 	m := newIssueModel(t.Context(), service)
 	drain(t, m, m.Init())
 	return m, service
+}
+
+func TestCreateFirstIssueAndCommentOnIt(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.issues = nil
+	press(t, m, "r", "n", "discard", "tab", "discard body", "esc", "n")
+	if !strings.Contains(plain(m), "New issue") || strings.Contains(plain(m), "discard") || s.creates != 0 {
+		t.Fatalf("new issue form after cancel:\n%s", plain(m))
+	}
+	save := tea.KeyMsg{Type: tea.KeyCtrlS}
+	press(t, m, "tab", "details", "enter", "second line")
+	if _, cmd := m.Update(save); cmd != nil || !strings.Contains(plain(m), "Enter an issue title") {
+		t.Fatalf("empty title accepted:\n%s", plain(m))
+	}
+	press(t, m, "New task", "tab")
+	_, create := m.Update(save)
+	if _, duplicate := m.Update(save); duplicate != nil || !strings.Contains(plain(m), "Creating issue") {
+		t.Fatal("allowed duplicate create")
+	}
+	drain(t, m, create)
+	if s.creates != 1 || !strings.Contains(plain(m), "#23 New task") || m.selected().Body != "details\nsecond line" {
+		t.Fatalf("created issue:\n%s", plain(m))
+	}
+	press(t, m, "c", "reply")
+	_, post := m.Update(save)
+	drain(t, m, post)
+	press(t, m, "esc")
+	if len(s.threads[23]) != 1 || s.threads[23][0].Body != "reply" || !strings.Contains(plain(m), "New task") {
+		t.Fatalf("created issue missing from list or wrong thread: %+v\n%s", s.threads, plain(m))
+	}
+}
+
+func TestCreateIssueKeepsDraftOnFailureAndAllowsTitleOnly(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.postErr = errors.New("access denied")
+	press(t, m, "n", "first title", "enter", "description")
+	save := tea.KeyMsg{Type: tea.KeyCtrlS}
+	_, create := m.Update(save)
+	drain(t, m, create)
+	view := plain(m)
+	if !strings.Contains(view, "access denied") || !strings.Contains(view, "first title") || !strings.Contains(view, "description") {
+		t.Fatalf("lost draft or error:\n%s", view)
+	}
+	s.postErr = nil
+	press(t, m, "esc", "n", "Title only")
+	_, create = m.Update(save)
+	drain(t, m, create)
+	if !strings.Contains(plain(m), "#23 Title only") || !strings.Contains(plain(m), "No description provided") {
+		t.Fatalf("title-only issue:\n%s", plain(m))
+	}
 }
 
 func TestIssuesReadAndReplyOnlyToSelectedIssue(t *testing.T) {
