@@ -481,14 +481,18 @@ func (m *issueModel) View() string {
 	} else if err != nil {
 		status = errorStyle.Render(strings.TrimSpace(notice + " " + issueErrorDetail(err)))
 	}
+	return viewerFrame(m.width, m.height, header, subtitle, body, status, help)
+}
+
+func viewerFrame(width, height int, header, subtitle string, body []string, status, help string) string {
 	lines := []string{header, subtitle}
-	lines = append(lines, body[:min(len(body), m.bodyHeight())]...)
-	for len(lines) < m.height-2 {
+	lines = append(lines, body[:min(len(body), max(1, height-4))]...)
+	for len(lines) < height-2 {
 		lines = append(lines, "")
 	}
 	lines = append(lines, status, help)
 	for i, line := range lines {
-		lines[i] = ansi.Truncate(line, m.width, "…")
+		lines[i] = ansi.Truncate(line, width, "…")
 	}
-	return strings.Join(lines[max(0, len(lines)-m.height):], "\n")
+	return strings.Join(lines[max(0, len(lines)-height):], "\n")
 }

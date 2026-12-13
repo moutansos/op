@@ -41,8 +41,9 @@ type Check struct {
 	// RunID and JobID come from the job link. Gitea before 1.26 linked the
 	// job's index within the run rather than its ID; the forge resolves it.
 	// On Azure DevOps RunID is the build ID.
-	RunID int64
-	JobID int64
+	RunID         int64
+	JobID         int64
+	resolvedJobID bool // Gitea run API supplied an ID rather than a status link's possible index.
 	// Required checks must pass before the pull request can be merged. Only
 	// forges that set PullRequest.RequiredChecks report it.
 	Required bool
