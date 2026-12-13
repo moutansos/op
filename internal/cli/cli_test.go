@@ -340,6 +340,44 @@ func TestDefaultDispatchSelectsAndOpensProjectFromRandomShell(t *testing.T) {
 	}
 }
 
+func TestPrefixPOpensCurrentActionsOrFallsBackToPicker(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		found  bool
+		action string
+	}{
+		{"project", true, "issues"},
+		{"cancel", true, ""},
+		{"dashboard", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime := newTestRuntime()
+			runtime.lookup["TMUX"] = "inside"
+			runtime.lookup["TMUX_PANE"] = "%3"
+			runtime.lookup["OP_TMUX_POPUP_CLIENT_PID"] = "123"
+			runtime.service.current = domain.Project{ID: "p1", Name: "alpha", Path: "/repos/alpha"}
+			runtime.service.currentFound = tc.found
+			runtime.service.projects = []domain.Project{{ID: "p2", Name: "beta"}}
+			runtime.selectedProject, runtime.selectedAction = "p2", tc.action
+			if code := Run(t.Context(), []string{"projects", "--select"}, runtime.options()); code != 0 {
+				t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+			}
+			if !tc.found {
+				if runtime.projectSelectorCalls != 1 || runtime.service.openRequest.ProjectID != "p2" || runtime.selectorCalls != 0 {
+					t.Fatalf("expected project picker and default opener, got %+v", runtime.service.openRequest)
+				}
+				return
+			}
+			if runtime.selectorTitle != "actions for alpha" || runtime.projectSelectorCalls != 0 || runtime.service.openRequest.ProjectID != "" {
+				t.Fatalf("menu = %q, picker calls = %d, open = %+v", runtime.selectorTitle, runtime.projectSelectorCalls, runtime.service.openRequest)
+			}
+			if tc.action == "issues" && runtime.issueDirectory != "/repos/alpha" {
+				t.Fatalf("issues directory = %q", runtime.issueDirectory)
+			}
+		})
+	}
+}
+
 func TestProjectsSelectOpensDashboardDefaultAndFocusesChosenProject(t *testing.T) {
 	runtime := newTestRuntime()
 	runtime.lookup["TMUX"] = "inside"

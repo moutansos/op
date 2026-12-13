@@ -196,12 +196,14 @@ a repository.
 
 ### Menu Popup
 
-Press `prefix` + `P` (`ctrl+b P` with tmux's default prefix) to open a searchable popup with the
-same project catalog as the dashboard. Type to filter, then press `enter` to open the highlighted
-project with the dashboard's default opener (Neovim in tmux by default). With a tmux opener, `op`
-focuses the project window and closes the popup. Press `tab` instead to choose another opener or
-action, or `esc` to close. This shortcut always starts at the project list, even inside a project
-window. Run `op projects --select` to use the same flow from a terminal.
+Press `prefix` + `P` (`ctrl+b P` with tmux's default prefix) in a project window to open that
+project's action menu directly. Select `choose-another-project` to switch projects.
+
+On the dashboard or in an unmatched window, `prefix` + `P` opens the searchable project catalog.
+Type to filter, then press `enter` to open the highlighted project with the dashboard's default
+opener. With a tmux opener, `op` focuses the project window and closes the popup. Press `tab` to
+choose another opener or action, or `esc` to close. Run `op projects --select` directly from a
+terminal to start at the catalog, even in a project window.
 
 Inside the managed session, press `prefix` + `O` (`ctrl+b O` with tmux's default prefix) to run
 plain `op` in a popup over the focused pane, starting in that pane's directory. In a project window

@@ -25,9 +25,11 @@ const (
 	optionOwner           = "@op-owned"
 	optionDashboardPane   = "@op-dashboard-pane"
 	optionDashboardPID    = "@op-dashboard-pid"
-	popupClientPIDEnv     = "OP_TMUX_POPUP_CLIENT_PID"
 	defaultCleanupTimeout = 2 * time.Second
 )
+
+// PopupClientPIDEnv identifies the invoking client in op's pane-aware popups.
+const PopupClientPIDEnv = "OP_TMUX_POPUP_CLIENT_PID"
 
 // ManagerConfig contains only values needed to orchestrate tmux.
 type ManagerConfig struct {
@@ -892,7 +894,7 @@ func (m *Manager) PrepareAttachOrSwitchTo(ctx context.Context, windowID string) 
 	}
 	plan = AttachPlan{Mode: AttachModeInteractive, sessionID: session.ID, windowID: targetID}
 	if insideTmux {
-		popupClientPID := m.lookupEnv(popupClientPIDEnv)
+		popupClientPID := m.lookupEnv(PopupClientPIDEnv)
 		clients, queryErr := m.client.ListClients(ctx)
 		if queryErr != nil {
 			return AttachPlan{}, m.failure(op, "list tmux clients", queryErr)
@@ -1207,7 +1209,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 // ##{pane_current_path} survives that pass and display-popup -d expands it,
 // which keeps directories with quotes or spaces intact.
 func panePopupCommand(command string) string {
-	return "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e '" + popupClientPIDEnv + "=#{client_pid}' -w 80% -h 80% " +
+	return "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e '" + PopupClientPIDEnv + "=#{client_pid}' -w 80% -h 80% " +
 		quoteTmuxArgument(strings.ReplaceAll(command, "#", "##"))
 }
 

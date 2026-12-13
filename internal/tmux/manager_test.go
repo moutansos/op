@@ -1139,7 +1139,7 @@ func TestPopupSwitchTargetsInvokingClientWhenPaneIsShared(t *testing.T) {
 	manager := testManager(fake)
 	env := callerEnvironment("/tmp/tmux-1000/default,123,0", "%99")
 	manager.lookupEnv = func(key string) string {
-		if key == popupClientPIDEnv {
+		if key == PopupClientPIDEnv {
 			return "100"
 		}
 		return env(key)

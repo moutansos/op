@@ -23,6 +23,7 @@ import (
 	"github.com/moutansos/op/internal/serveproc"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/state"
+	"github.com/moutansos/op/internal/tmux"
 	"github.com/moutansos/op/internal/tui"
 )
 
@@ -95,12 +96,8 @@ func (r *runner) runDefault(ctx context.Context) error {
 		return err
 	}
 	if inWorkspace && !r.globals.noTarget {
-		project, found, err := service.ResolveCurrentProject(ctx)
-		if err != nil {
+		if handled, err := r.currentProjectMenu(ctx, service); handled || err != nil {
 			return err
-		}
-		if found {
-			return r.runProjectMenu(ctx, service, project, currentProjectActions)
 		}
 	}
 	if !r.globals.noTarget {
@@ -114,6 +111,16 @@ func (r *runner) runDefault(ctx context.Context) error {
 		return r.runDashboardTUI(ctx, service)
 	}
 	return service.AttachOrSwitch(ctx)
+}
+
+// A canceled action menu still handled the request; only an unmatched pane
+// should fall through to the project catalog.
+func (r *runner) currentProjectMenu(ctx context.Context, service Service) (bool, error) {
+	project, found, err := service.ResolveCurrentProject(ctx)
+	if err != nil || !found {
+		return false, err
+	}
+	return true, r.runProjectMenu(ctx, service, project, currentProjectActions)
 }
 
 // chooseProjectToOpen starts at the catalog even when invoked from a project window.
@@ -757,6 +764,13 @@ func (r *runner) runProjects(ctx context.Context, args []string) error {
 		return err
 	}
 	if interactive {
+		// Prefix+P passes the focused pane and client through the popup. A
+		// direct `op projects --select` still requests the catalog explicitly.
+		if !r.globals.noTarget && r.options.LookupEnv(tmux.PopupClientPIDEnv) != "" {
+			if handled, err := r.currentProjectMenu(ctx, service); handled || err != nil {
+				return err
+			}
+		}
 		return r.chooseProjectToOpen(ctx, service, true)
 	}
 	projects, err := service.ListProjects(ctx)
