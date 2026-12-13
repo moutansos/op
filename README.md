@@ -197,7 +197,8 @@ a repository.
 ### Menu Popup
 
 Press `prefix` + `P` (`ctrl+b P` with tmux's default prefix) in a project window to open that
-project's action menu directly. Select `choose-another-project` to switch projects.
+project's action menu directly. Select `choose-another-project` to return to the catalog, where
+`enter` switches projects and `tab` shows other openers and actions.
 
 On the dashboard or in an unmatched window, `prefix` + `P` opens the searchable project catalog.
 Type to filter, then press `enter` to open the highlighted project with the dashboard's default

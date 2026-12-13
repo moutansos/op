@@ -347,6 +347,7 @@ func TestPrefixPOpensCurrentActionsOrFallsBackToPicker(t *testing.T) {
 		action string
 	}{
 		{"project", true, "issues"},
+		{"switch", true, "choose-another-project"},
 		{"cancel", true, ""},
 		{"dashboard", false, ""},
 	} {
@@ -362,13 +363,20 @@ func TestPrefixPOpensCurrentActionsOrFallsBackToPicker(t *testing.T) {
 			if code := Run(t.Context(), []string{"projects", "--select"}, runtime.options()); code != 0 {
 				t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
 			}
-			if !tc.found {
-				if runtime.projectSelectorCalls != 1 || runtime.service.openRequest.ProjectID != "p2" || runtime.selectorCalls != 0 {
+			var wantMenus []string
+			if tc.found {
+				wantMenus = []string{"actions for alpha"}
+			}
+			if !slices.Equal(runtime.selectorTitles, wantMenus) {
+				t.Fatalf("action menus = %v, want %v", runtime.selectorTitles, wantMenus)
+			}
+			if !tc.found || tc.action == "choose-another-project" {
+				if runtime.projectSelectorCalls != 1 || runtime.service.openRequest.ProjectID != "p2" || runtime.service.attachWindowID == "" {
 					t.Fatalf("expected project picker and default opener, got %+v", runtime.service.openRequest)
 				}
 				return
 			}
-			if runtime.selectorTitle != "actions for alpha" || runtime.projectSelectorCalls != 0 || runtime.service.openRequest.ProjectID != "" {
+			if runtime.projectSelectorCalls != 0 || runtime.service.openRequest.ProjectID != "" {
 				t.Fatalf("menu = %q, picker calls = %d, open = %+v", runtime.selectorTitle, runtime.projectSelectorCalls, runtime.service.openRequest)
 			}
 			if tc.action == "issues" && runtime.issueDirectory != "/repos/alpha" {

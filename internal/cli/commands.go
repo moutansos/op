@@ -48,6 +48,7 @@ type projectMenuMode uint8
 const (
 	projectActionsOnly projectMenuMode = iota
 	currentProjectActions
+	currentProjectPicker // prefix+P keeps the catalog's Enter/Tab behavior
 	terminalActionsFirst
 	defaultOpenerFirst
 )
@@ -96,7 +97,7 @@ func (r *runner) runDefault(ctx context.Context) error {
 		return err
 	}
 	if inWorkspace && !r.globals.noTarget {
-		if handled, err := r.currentProjectMenu(ctx, service); handled || err != nil {
+		if handled, err := r.currentProjectMenu(ctx, service, currentProjectActions); handled || err != nil {
 			return err
 		}
 	}
@@ -115,12 +116,12 @@ func (r *runner) runDefault(ctx context.Context) error {
 
 // A canceled action menu still handled the request; only an unmatched pane
 // should fall through to the project catalog.
-func (r *runner) currentProjectMenu(ctx context.Context, service Service) (bool, error) {
+func (r *runner) currentProjectMenu(ctx context.Context, service Service, menu projectMenuMode) (bool, error) {
 	project, found, err := service.ResolveCurrentProject(ctx)
 	if err != nil || !found {
 		return false, err
 	}
-	return true, r.runProjectMenu(ctx, service, project, currentProjectActions)
+	return true, r.runProjectMenu(ctx, service, project, menu)
 }
 
 // chooseProjectToOpen starts at the catalog even when invoked from a project window.
@@ -221,7 +222,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if project.GitState != domain.GitStateNotRepository {
 		actions = append(actions, tui.Action{Name: pullRequestsID, ID: pullRequestsID}, tui.Action{Name: issuesID, ID: issuesID})
 	}
-	if menu == currentProjectActions {
+	if menu == currentProjectActions || menu == currentProjectPicker {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
 	}
 	for index, command := range r.config.CustomCommands {
@@ -256,6 +257,9 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if !chosen.Custom {
 		switch chosen.ID {
 		case chooseAnotherProjectID:
+			if menu == currentProjectPicker {
+				return r.chooseProjectToOpen(ctx, service, true)
+			}
 			return r.chooseAnotherProject(ctx, service)
 		case pullRequestsID:
 			return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
@@ -767,7 +771,7 @@ func (r *runner) runProjects(ctx context.Context, args []string) error {
 		// Prefix+P passes the focused pane and client through the popup. A
 		// direct `op projects --select` still requests the catalog explicitly.
 		if !r.globals.noTarget && r.options.LookupEnv(tmux.PopupClientPIDEnv) != "" {
-			if handled, err := r.currentProjectMenu(ctx, service); handled || err != nil {
+			if handled, err := r.currentProjectMenu(ctx, service, currentProjectPicker); handled || err != nil {
 				return err
 			}
 		}
