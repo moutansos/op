@@ -61,6 +61,7 @@ type Options struct {
 	// RunPullRequestTUI and NewPullRequestService back op pr.
 	RunPullRequestTUI     func(context.Context, tui.PullRequestService) error
 	NewPullRequestService func(directory string) tui.PullRequestService
+	RunIssuesTUI          func(ctx context.Context, directory string) error
 	Getwd                 func() (string, error)
 	SelectAction          tui.Selector
 	SelectProject         tui.ProjectSelector
@@ -206,6 +207,11 @@ func withDefaults(options Options) Options {
 			return pullrequest.New(directory)
 		}
 	}
+	if options.RunIssuesTUI == nil {
+		options.RunIssuesTUI = func(ctx context.Context, directory string) error {
+			return tui.RunIssues(ctx, pullrequest.New(directory))
+		}
+	}
 	if options.Getwd == nil {
 		options.Getwd = os.Getwd
 	}
@@ -285,6 +291,7 @@ func (r *runner) getService(ctx context.Context, dependencies ...string) (Servic
 		DashboardCommand:        strings.Join(append(slices.Clone(baseArgs), "dashboard"), " "),
 		TreeCommand:             strings.Join(append(slices.Clone(baseArgs), "tree"), " "),
 		PullRequestCommand:      strings.Join(append(slices.Clone(baseArgs), "pr"), " "),
+		IssuesCommand:           strings.Join(append(slices.Clone(baseArgs), issuesID), " "),
 		ProjectPickerCommand:    strings.Join(append(slices.Clone(baseArgs), "projects", "--select"), " "),
 		MenuCommand:             strings.Join(baseArgs, " "),
 		Output:                  r.options.Stdout,
@@ -403,6 +410,7 @@ Commands:
   dashboard                         Run the dashboard in the current pane
   tree                              Select a pane from the managed process tree
   pr [--directory DIR]              View and merge the pull requests of a checkout
+  issues [--directory DIR]          Browse, create, comment on, and close issues
   serve                             Run the authenticated remote API
   restart [--timeout DURATION]      Restart running op serve processes in place
   service install|uninstall|start|stop|restart|status|logs

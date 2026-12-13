@@ -1139,7 +1139,7 @@ func TestPopupSwitchTargetsInvokingClientWhenPaneIsShared(t *testing.T) {
 	manager := testManager(fake)
 	env := callerEnvironment("/tmp/tmux-1000/default,123,0", "%99")
 	manager.lookupEnv = func(key string) string {
-		if key == popupClientPIDEnv {
+		if key == PopupClientPIDEnv {
 			return "100"
 		}
 		return env(key)
@@ -1655,6 +1655,19 @@ func TestEnsurePopupBindingsReplacesLegacyPrefixPAndMovesPullRequestsToR(t *test
 	}
 	if got := client.bindings["prefix:p"]; got != "" {
 		t.Fatalf("p binding = %q, want tmux's previous-window left alone", got)
+	}
+}
+
+func TestEnsurePopupBindingsOpensIssuesInFocusedDirectory(t *testing.T) {
+	client := newFakeClient()
+	client.bindings["prefix:I"] = "bind-key -T prefix I display-popup -EE -d #{pane_current_path} -w 80% -h 80% op issues"
+	manager := newManager(ManagerConfig{IssuesCommand: "/opt/op --config /c.json issues"}, client, false)
+	if err := manager.ensurePopupBindings(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := "bind-key -T prefix I display-popup -EE -d #{pane_current_path} -w 80% -h 80% /opt/op --config /c.json issues"
+	if got := client.bindings["prefix:I"]; got != want {
+		t.Fatalf("I binding = %q, want %q", got, want)
 	}
 }
 

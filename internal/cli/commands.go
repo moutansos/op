@@ -23,6 +23,7 @@ import (
 	"github.com/moutansos/op/internal/serveproc"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/state"
+	"github.com/moutansos/op/internal/tmux"
 	"github.com/moutansos/op/internal/tui"
 )
 
@@ -31,9 +32,11 @@ import (
 // instead of calling RunProjectAction.
 const chooseAnotherProjectID = "choose-another-project"
 
-// pullRequestsID is a selector-only action that opens the pull request viewer
-// for the project in the current terminal, like the tmux prefix+R popup.
-const pullRequestsID = "pull-requests"
+// Repository viewers run in the current terminal.
+const (
+	pullRequestsID = "pull-requests"
+	issuesID       = "issues"
+)
 
 // openInSessionIDPrefix marks selector-only items that open the project with
 // a configured project opener in the managed session instead of running an
@@ -45,6 +48,7 @@ type projectMenuMode uint8
 const (
 	projectActionsOnly projectMenuMode = iota
 	currentProjectActions
+	currentProjectPicker // prefix+P keeps the catalog's Enter/Tab behavior
 	terminalActionsFirst
 	defaultOpenerFirst
 )
@@ -58,8 +62,8 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 		return r.runDashboard(ctx, args[1:])
 	case "tree":
 		return r.runTree(ctx, args[1:])
-	case "pr":
-		return r.runPullRequests(ctx, args[1:])
+	case "pr", issuesID:
+		return r.runCheckoutViewer(ctx, args[0], args[1:])
 	case "serve":
 		return r.runServe(ctx, args[1:])
 	case "service":
@@ -93,12 +97,8 @@ func (r *runner) runDefault(ctx context.Context) error {
 		return err
 	}
 	if inWorkspace && !r.globals.noTarget {
-		project, found, err := service.ResolveCurrentProject(ctx)
-		if err != nil {
+		if handled, err := r.currentProjectMenu(ctx, service, currentProjectActions); handled || err != nil {
 			return err
-		}
-		if found {
-			return r.runProjectMenu(ctx, service, project, currentProjectActions)
 		}
 	}
 	if !r.globals.noTarget {
@@ -112,6 +112,16 @@ func (r *runner) runDefault(ctx context.Context) error {
 		return r.runDashboardTUI(ctx, service)
 	}
 	return service.AttachOrSwitch(ctx)
+}
+
+// A canceled action menu still handled the request; only an unmatched pane
+// should fall through to the project catalog.
+func (r *runner) currentProjectMenu(ctx context.Context, service Service, menu projectMenuMode) (bool, error) {
+	project, found, err := service.ResolveCurrentProject(ctx)
+	if err != nil || !found {
+		return false, err
+	}
+	return true, r.runProjectMenu(ctx, service, project, menu)
 }
 
 // chooseProjectToOpen starts at the catalog even when invoked from a project window.
@@ -210,16 +220,20 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		actions = append(actions, tui.Action{Name: "vs-code", ID: actionpolicy.CodeID})
 	}
 	if project.GitState != domain.GitStateNotRepository {
-		actions = append(actions, tui.Action{Name: "pull-requests", ID: pullRequestsID})
+		actions = append(actions, tui.Action{Name: pullRequestsID, ID: pullRequestsID}, tui.Action{Name: issuesID, ID: issuesID})
 	}
-	if menu == currentProjectActions {
+	if menu == currentProjectActions || menu == currentProjectPicker {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
 	}
 	for index, command := range r.config.CustomCommands {
 		if err := actionpolicy.ValidateCustomName(command.Name); err != nil {
 			return domain.FieldError(domain.ErrorCodeConfig, "cli.action", fmt.Sprintf("customCommands[%d].name", index), err.Error())
 		}
-		actions = append(actions, tui.Action{Name: strings.ToLower(command.Name), ID: command.Name})
+		name := strings.ToLower(command.Name)
+		if name == issuesID || name == pullRequestsID {
+			name += " (custom)"
+		}
+		actions = append(actions, tui.Action{Name: name, ID: command.Name, Custom: true})
 	}
 	includeOpeners := !inHerdr && (menu == terminalActionsFirst || menu == defaultOpenerFirst)
 	if includeOpeners {
@@ -240,14 +254,21 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if chosen == nil {
 		return nil
 	}
-	if chosen.ID == chooseAnotherProjectID {
-		return r.chooseAnotherProject(ctx, service)
-	}
-	if chosen.ID == pullRequestsID {
-		return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
-	}
-	if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && includeOpeners {
-		return r.openInSession(ctx, service, project, profile)
+	if !chosen.Custom {
+		switch chosen.ID {
+		case chooseAnotherProjectID:
+			if menu == currentProjectPicker {
+				return r.chooseProjectToOpen(ctx, service, true)
+			}
+			return r.chooseAnotherProject(ctx, service)
+		case pullRequestsID:
+			return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
+		case issuesID:
+			return r.options.RunIssuesTUI(ctx, project.Path)
+		}
+		if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && includeOpeners {
+			return r.openInSession(ctx, service, project, profile)
+		}
 	}
 	result, err := service.RunProjectAction(ctx, domain.RunProjectActionRequest{ProjectID: project.ID, Action: chosen.ID})
 	if err != nil {
@@ -311,28 +332,29 @@ func (r *runner) runTree(ctx context.Context, args []string) error {
 	})
 }
 
-// runPullRequests opens the pull request viewer for the checkout containing
-// --directory, or the working directory. The tmux prefix+R popup starts it in
-// the focused pane's directory.
-func (r *runner) runPullRequests(ctx context.Context, args []string) error {
-	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op pr [--directory DIR]") }
+// runCheckoutViewer opens a repository viewer without starting a tmux session.
+func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []string) error {
+	usage := func() { fmt.Fprintf(r.options.Stdout, "Usage: op %s [--directory DIR]\n", command) }
 	var directory string
-	positionals, err := parseFlags("pr", args, map[string]optionKind{"--directory": valueOption}, usage, func(set *flag.FlagSet) {
+	positionals, err := parseFlags(command, args, map[string]optionKind{"--directory": valueOption}, usage, func(set *flag.FlagSet) {
 		set.StringVar(&directory, "directory", "", "checkout directory")
 	})
 	if err != nil {
 		return err
 	}
 	if len(positionals) != 0 {
-		return usageError("pr accepts no arguments")
+		return usageError("%s accepts no arguments", command)
 	}
 	if _, err := r.options.LookPath("git"); err != nil {
 		return domain.ResourceError(domain.ErrorCodeDependency, "cli.dependencies", "git", "git executable was not found in PATH", err)
 	}
 	if directory == "" {
 		if directory, err = r.options.Getwd(); err != nil {
-			return domain.NewError(domain.ErrorCodeInternal, "cli.pr", "read working directory", err)
+			return domain.NewError(domain.ErrorCodeInternal, "cli."+command, "read working directory", err)
 		}
+	}
+	if command == issuesID {
+		return r.options.RunIssuesTUI(ctx, directory)
 	}
 	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory))
 }
@@ -746,6 +768,13 @@ func (r *runner) runProjects(ctx context.Context, args []string) error {
 		return err
 	}
 	if interactive {
+		// Prefix+P passes the focused pane and client through the popup. A
+		// direct `op projects --select` still requests the catalog explicitly.
+		if !r.globals.noTarget && r.options.LookupEnv(tmux.PopupClientPIDEnv) != "" {
+			if handled, err := r.currentProjectMenu(ctx, service, currentProjectPicker); handled || err != nil {
+				return err
+			}
+		}
 		return r.chooseProjectToOpen(ctx, service, true)
 	}
 	projects, err := service.ListProjects(ctx)

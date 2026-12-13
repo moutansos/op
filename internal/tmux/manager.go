@@ -25,9 +25,11 @@ const (
 	optionOwner           = "@op-owned"
 	optionDashboardPane   = "@op-dashboard-pane"
 	optionDashboardPID    = "@op-dashboard-pid"
-	popupClientPIDEnv     = "OP_TMUX_POPUP_CLIENT_PID"
 	defaultCleanupTimeout = 2 * time.Second
 )
+
+// PopupClientPIDEnv identifies the invoking client in op's pane-aware popups.
+const PopupClientPIDEnv = "OP_TMUX_POPUP_CLIENT_PID"
 
 // ManagerConfig contains only values needed to orchestrate tmux.
 type ManagerConfig struct {
@@ -39,6 +41,8 @@ type ManagerConfig struct {
 	TreeCommand      string
 	// PullRequestCommand runs in the prefix+R popup from the focused pane's directory.
 	PullRequestCommand string
+	// IssuesCommand runs in the prefix+I popup from the focused pane's directory.
+	IssuesCommand string
 	// ProjectPickerCommand runs in the prefix+P popup with the focused pane's context.
 	ProjectPickerCommand string
 	// MenuCommand runs in the prefix+O popup, which only the managed session
@@ -118,6 +122,9 @@ func newManager(config ManagerConfig, client tmuxClient, bootstrapped bool) *Man
 	}
 	if config.PullRequestCommand == "" {
 		config.PullRequestCommand = "op pr"
+	}
+	if config.IssuesCommand == "" {
+		config.IssuesCommand = "op issues"
 	}
 	if config.ProjectPickerCommand == "" {
 		config.ProjectPickerCommand = "op projects --select"
@@ -892,7 +899,7 @@ func (m *Manager) PrepareAttachOrSwitchTo(ctx context.Context, windowID string) 
 	}
 	plan = AttachPlan{Mode: AttachModeInteractive, sessionID: session.ID, windowID: targetID}
 	if insideTmux {
-		popupClientPID := m.lookupEnv(popupClientPIDEnv)
+		popupClientPID := m.lookupEnv(PopupClientPIDEnv)
 		clients, queryErr := m.client.ListClients(ctx)
 		if queryErr != nil {
 			return AttachPlan{}, m.failure(op, "list tmux clients", queryErr)
@@ -1171,13 +1178,22 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 
 	projectPopup := panePopupCommand(m.config.ProjectPickerCommand)
 	menuCommand, menuContains := m.menuBinding()
-	bindings := []struct {
+	type popupBinding struct {
 		table, key string
 		command    []string
 		contains   []string
-	}{
+	}
+	checkoutPopup := func(key, command string) popupBinding {
+		return popupBinding{
+			table: "prefix", key: key,
+			command:  []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", command},
+			contains: append([]string{"display-popup", "pane_current_path"}, listKeysFragments(command)...),
+		}
+	}
+	bindings := []popupBinding{
 		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: append([]string{"display-popup"}, listKeysFragments(m.config.TreeCommand)...)},
-		{table: "prefix", key: "R", command: []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", m.config.PullRequestCommand}, contains: append([]string{"display-popup", "pane_current_path"}, listKeysFragments(m.config.PullRequestCommand)...)},
+		checkoutPopup("R", m.config.PullRequestCommand),
+		checkoutPopup("I", m.config.IssuesCommand),
 		{table: "prefix", key: "P", command: []string{"run-shell", "-C", projectPopup}, contains: append([]string{"run-shell -C"}, listKeysFragments(projectPopup)...)},
 		{table: "prefix", key: "O", command: menuCommand, contains: menuContains},
 	}
@@ -1207,7 +1223,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 // ##{pane_current_path} survives that pass and display-popup -d expands it,
 // which keeps directories with quotes or spaces intact.
 func panePopupCommand(command string) string {
-	return "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e '" + popupClientPIDEnv + "=#{client_pid}' -w 80% -h 80% " +
+	return "display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e '" + PopupClientPIDEnv + "=#{client_pid}' -w 80% -h 80% " +
 		quoteTmuxArgument(strings.ReplaceAll(command, "#", "##"))
 }
 
