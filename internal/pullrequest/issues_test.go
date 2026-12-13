@@ -103,6 +103,27 @@ func TestCreateGiteaIssueWithTitleOnly(t *testing.T) {
 	}
 }
 
+func TestCloseIssueOnSelectedForge(t *testing.T) {
+	const closeGitHub = "gh issue close 17 --repo github.com/moutansos/op"
+	runner := &fakeRunner{responses: map[string]response{closeGitHub: {}}}
+	client := NewWithRunner("/repos/op", runner, allowAll)
+	if err := client.CloseIssue(t.Context(), githubWorkspace, 17); err != nil || !runner.called(closeGitHub) {
+		t.Fatalf("GitHub close: %v, calls = %v", err, runner.calls)
+	}
+	const closeGitea = "PATCH /api/v1/repos/mSyke/agents/issues/42"
+	server := newFakeGitea(t, map[string]route{
+		closeGitea: {body: `{"number":42,"state":"closed"}`},
+		"PATCH /api/v1/repos/mSyke/agents/issues/43": {status: 403, body: `{"message":"permission denied"}`},
+	})
+	client = server.client(runner)
+	if err := client.CloseIssue(t.Context(), giteaWorkspace, 42); err != nil || server.bodies[closeGitea] != `{"state":"closed"}` {
+		t.Fatalf("Gitea close: %v, payload = %q", err, server.bodies[closeGitea])
+	}
+	if err := client.CloseIssue(t.Context(), giteaWorkspace, 43); !domain.IsCode(err, domain.ErrorCodeUnauthorized) {
+		t.Fatalf("expected permission error, got %v", err)
+	}
+}
+
 func TestIssueValidationAndUnsupportedForge(t *testing.T) {
 	runner := &fakeRunner{}
 	client := NewWithRunner("/repos/op", runner, allowAll)
@@ -110,6 +131,7 @@ func TestIssueValidationAndUnsupportedForge(t *testing.T) {
 	_, titleErr := client.CreateIssue(ctx, githubWorkspace, " \n", "body")
 	for _, err := range []error{
 		titleErr,
+		client.CloseIssue(ctx, githubWorkspace, -1),
 		client.AddIssueComment(ctx, githubWorkspace, 0, "body"),
 		client.AddIssueComment(ctx, githubWorkspace, 1, " \n"),
 	} {

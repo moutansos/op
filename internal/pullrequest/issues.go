@@ -56,6 +56,7 @@ type issueForge interface {
 	forge
 	issues(context.Context, Workspace) ([]Issue, error)
 	createIssue(context.Context, Workspace, issueDraft) ([]byte, error)
+	closeIssue(context.Context, Workspace, int) error
 	comments(context.Context, Workspace, int) ([]IssueComment, error)
 	comment(context.Context, Workspace, int, string) error
 }
@@ -94,6 +95,17 @@ func (c *Client) CreateIssue(ctx context.Context, w Workspace, title, body strin
 		return Issue{}, domain.NewError(domain.ErrorCodeInternal, "issues.create", "Issue accepted but number unknown. Refresh the list before retrying.", err)
 	}
 	return created.issue(), nil
+}
+
+func (c *Client) CloseIssue(ctx context.Context, w Workspace, number int) error {
+	if number <= 0 {
+		return domain.FieldError(domain.ErrorCodeInvalidArgument, "issues.close", "number", "expected a positive issue number")
+	}
+	f, err := c.issueForge(w)
+	if err != nil {
+		return err
+	}
+	return f.closeIssue(ctx, w, number)
 }
 
 func (c *Client) IssueComments(ctx context.Context, w Workspace, number int) ([]IssueComment, error) {
@@ -186,6 +198,21 @@ func (g giteaForge) createIssue(ctx context.Context, w Workspace, draft issueDra
 		return nil, g.fail(ctx, "issues.create", w.Repo, "create issue", err)
 	}
 	return data, nil
+}
+
+func (g githubForge) closeIssue(ctx context.Context, w Workspace, number int) error {
+	if _, err := g.gh(ctx, w, "issue", "close", strconv.Itoa(number), "--repo", ghRepo(w)); err != nil {
+		return commandError(ctx, "issues.close", w.Ref(number), "close issue", err)
+	}
+	return nil
+}
+
+func (g giteaForge) closeIssue(ctx context.Context, w Workspace, number int) error {
+	path := g.repoPath(w, fmt.Sprintf("/issues/%d", number))
+	if _, err := g.request(ctx, http.MethodPatch, path, map[string]string{"state": "closed"}); err != nil {
+		return g.fail(ctx, "issues.close", w.Ref(number), "close issue", err)
+	}
+	return nil
 }
 
 // The two REST APIs use the same comment fields. gh api --paginate writes

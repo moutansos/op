@@ -142,7 +142,7 @@ Commands:
 | `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
-| `op issues [--directory DIR]`                                                 | Create, read, and comment on issues in the checkout containing `DIR` (default: the working directory). See [Issue Viewer](#issue-viewer).                                                 |
+| `op issues [--directory DIR]`                                                 | Browse, create, comment on, and close issues in the checkout containing `DIR` (default: the working directory). See [Issue Viewer](#issue-viewer).                                        |
 | `op projects [--json \| --select]`                                            | List discovered projects and custom entries, or use `--select` to open one interactively. Bound to tmux `prefix` + `P`; see [Menu Popup](#menu-popup).                                  |
 | `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` applies to tmux openers.                                                                                        |
 | `op clone <url> [--directory NAME] [--open] [--profile NAME]`                 | Clone an HTTPS, SSH, or SCP-style Git URL. `--profile` requires `--open`.                                                                                                                   |
@@ -280,6 +280,11 @@ Scroll with the same keys or use `g`/`G` for the top or bottom. Press `c` to wri
 `enter` for a new line, and `ctrl+s` to post. A failed post keeps your draft. `esc` cancels the
 draft or returns to the list. Press `r` to refresh the list or the open issue's comments, or `q`
 to quit.
+
+While reading an issue, press `x` then `y` to close it, or `X` to write a closing comment.
+Press `ctrl+s` to post the comment and close the issue, or `esc` to cancel. If the comment fails,
+the issue stays open and the draft is preserved. If only the close fails, retry with `x` then `y`
+to avoid posting the same comment twice.
 
 ## Pull Request Viewer
 

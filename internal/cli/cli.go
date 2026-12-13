@@ -409,7 +409,7 @@ Commands:
   dashboard                         Run the dashboard in the current pane
   tree                              Select a pane from the managed process tree
   pr [--directory DIR]              View and merge the pull requests of a checkout
-  issues [--directory DIR]          Create, read, and comment on repository issues
+  issues [--directory DIR]          Browse, create, comment on, and close issues
   serve                             Run the authenticated remote API
   restart [--timeout DURATION]      Restart running op serve processes in place
   service install|uninstall|start|stop|restart|status|logs

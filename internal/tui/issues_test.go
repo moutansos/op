@@ -16,6 +16,8 @@ type fakeIssues struct {
 	threads          map[int][]pullrequest.IssueComment
 	reads, posts     int
 	creates          int
+	closed           []int
+	closeErr         error
 	readErr, postErr error
 }
 
@@ -34,6 +36,14 @@ func (s *fakeIssues) CreateIssue(_ context.Context, w pullrequest.Workspace, tit
 func (s *fakeIssues) IssueComments(_ context.Context, _ pullrequest.Workspace, number int) ([]pullrequest.IssueComment, error) {
 	s.reads++
 	return s.threads[number], s.readErr
+}
+
+func (s *fakeIssues) CloseIssue(_ context.Context, w pullrequest.Workspace, number int) error {
+	if w.Repo != "org/repo" {
+		return errors.New("wrong repository")
+	}
+	s.closed = append(s.closed, number)
+	return s.closeErr
 }
 
 func (s *fakeIssues) AddIssueComment(_ context.Context, w pullrequest.Workspace, number int, body string) error {
@@ -105,6 +115,75 @@ func TestCreateIssueKeepsDraftOnFailureAndAllowsTitleOnly(t *testing.T) {
 	drain(t, m, create)
 	if !strings.Contains(plain(m), "#23 Title only") || !strings.Contains(plain(m), "No description provided") {
 		t.Fatalf("title-only issue:\n%s", plain(m))
+	}
+}
+
+func TestCloseIssueRequiresConfirmationAndRemovesOnlySelectedIssue(t *testing.T) {
+	m, s := loadedIssues(t)
+	press(t, m, "x", "X", "j", "enter", "x", "esc", "x", "enter", "x")
+	if len(s.closed) != 0 || !strings.Contains(plain(m), "Close #17? [y/N]") {
+		t.Fatalf("unexpected close before confirmation: %v\n%s", s.closed, plain(m))
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	press(t, m, "y", "esc", "k")
+	drain(t, m, cmd)
+	if len(s.closed) != 1 || s.closed[0] != 17 || s.posts != 0 || m.detail || m.selected().Number != 22 || len(m.snapshot.Issues) != 1 {
+		t.Fatalf("closed = %v, posts = %d\n%s", s.closed, s.posts, plain(m))
+	}
+	if !strings.Contains(plain(m), "Closed #17.") {
+		t.Fatalf("missing close notice:\n%s", plain(m))
+	}
+	press(t, m, "enter", "x", "y")
+	if !strings.Contains(plain(m), "No open issues.") || !strings.Contains(plain(m), "Closed #22.") {
+		t.Fatalf("missing empty state after final close:\n%s", plain(m))
+	}
+}
+
+func TestCloseWithCommentPostsBeforeClosingAndKeepsFailedDraft(t *testing.T) {
+	m, s := loadedIssues(t)
+	press(t, m, "enter", "X", "discard", "esc", "X")
+	save := tea.KeyMsg{Type: tea.KeyCtrlS}
+	if _, cmd := m.Update(save); cmd != nil || len(s.closed) != 0 || s.posts != 0 || !strings.Contains(plain(m), "Write a comment") {
+		t.Fatalf("canceled or empty closing comment submitted:\n%s", plain(m))
+	}
+	s.postErr = errors.New("comment denied")
+	press(t, m, "Done", "enter", "Verified")
+	_, cmd := m.Update(save)
+	drain(t, m, cmd)
+	view := plain(m)
+	if len(s.closed) != 0 || !strings.Contains(view, "comment denied") || !strings.Contains(view, "Verified") || !strings.Contains(view, "post and close") {
+		t.Fatalf("unexpected close or lost draft: %v\n%s", s.closed, view)
+	}
+	s.postErr = nil
+	_, cmd = m.Update(save)
+	if _, duplicate := m.Update(save); duplicate != nil {
+		t.Fatal("duplicate closing comment allowed")
+	}
+	drain(t, m, cmd)
+	if len(s.closed) != 1 || s.closed[0] != 22 || len(s.threads[22]) != 1 || s.threads[22][0].Body != "Done\nVerified" || !strings.Contains(plain(m), "Closed #22.") {
+		t.Fatalf("closed = %v, thread = %+v\n%s", s.closed, s.threads[22], plain(m))
+	}
+}
+
+func TestFailedCloseAfterCommentCanRetryWithoutReposting(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.closeErr = errors.New("permission denied")
+	press(t, m, "j", "enter", "X", "Closing note")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	drain(t, m, cmd)
+	view := plain(m)
+	if !strings.Contains(view, "Comment posted. Close failed: permission denied") || !strings.Contains(view, "Closing note") || m.composing() || !m.detail {
+		t.Fatalf("partial success lost:\n%s", view)
+	}
+	s.closeErr = errors.New("offline")
+	press(t, m, "x", "y")
+	if !strings.Contains(plain(m), "Close failed: offline") || !m.detail || m.selected().Number != 17 {
+		t.Fatalf("failed retry lost the issue or showed the old error:\n%s", plain(m))
+	}
+	s.closeErr = nil
+	press(t, m, "x", "y")
+	if s.posts != 1 || len(s.closed) != 3 || s.closed[2] != 17 || !strings.Contains(plain(m), "Closed #17.") {
+		t.Fatalf("posts = %d, closes = %v\n%s", s.posts, s.closed, plain(m))
 	}
 }
 

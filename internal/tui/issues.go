@@ -20,6 +20,7 @@ import (
 type IssueService interface {
 	LoadIssues(context.Context) (pullrequest.IssueSnapshot, error)
 	CreateIssue(context.Context, pullrequest.Workspace, string, string) (pullrequest.Issue, error)
+	CloseIssue(context.Context, pullrequest.Workspace, int) error
 	IssueComments(context.Context, pullrequest.Workspace, int) ([]pullrequest.IssueComment, error)
 	AddIssueComment(context.Context, pullrequest.Workspace, int, string) error
 }
@@ -52,6 +53,15 @@ type issueCreatedMsg struct {
 }
 
 type issuePostedMsg struct{ err error }
+type issueClosedMsg struct{ err error }
+
+type issueCloseMode int
+
+const (
+	issueNoClose issueCloseMode = iota
+	issueConfirmClose
+	issueCloseWithComment
+)
 
 type issueModel struct {
 	ctx           context.Context
@@ -67,6 +77,7 @@ type issueModel struct {
 	title         textinput.Model
 	editor        textarea.Model
 	posting       bool
+	closeMode     issueCloseMode
 	readErr       error
 	composeErr    error
 	notice        string
@@ -101,6 +112,12 @@ func (m *issueModel) openIssue() tea.Cmd {
 	m.detail = true
 	m.renderThread()
 	return m.loadComments(false)
+}
+
+func (m *issueModel) leaveThread() {
+	m.cancelRead()
+	m.detail, m.loading, m.comments, m.lines = false, false, nil, nil
+	m.readErr, m.notice, m.scroll = nil, "", 0
 }
 
 func (m *issueModel) loadComments(posted bool) tea.Cmd {
@@ -173,11 +190,39 @@ func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Comment posted."
 			return m, m.loadComments(true)
 		}
+	case issueClosedMsg:
+		commentPosted := m.closeMode == issueCloseWithComment
+		m.posting = false
+		m.resetEditor()
+		if msg.err != nil {
+			if commentPosted {
+				// The comment already exists. Return to the thread so retrying
+				// the close never resubmits the successful part of the request.
+				m.notice = "Comment posted. Close failed: " + issueErrorDetail(msg.err)
+				return m, m.loadComments(true)
+			}
+			m.notice, m.readErr = "Close failed:", msg.err
+			return m, nil
+		}
+		number := m.selected().Number
+		m.leaveThread()
+		m.snapshot.Issues = slices.Delete(m.snapshot.Issues, m.cursor, m.cursor+1)
+		m.cursor = max(0, min(m.cursor, len(m.snapshot.Issues)-1))
+		m.notice = fmt.Sprintf("Closed #%d.", number)
 	case tea.KeyMsg:
 		if msg.Type == tea.KeyCtrlC {
 			return m, tea.Quit
 		}
 		if m.posting {
+			return m, nil
+		}
+		if m.closeMode == issueConfirmClose {
+			switch msg.String() {
+			case "y", "Y":
+				return m, m.closeCmd("")
+			case "n", "N", "esc", "enter":
+				m.closeMode = issueNoClose
+			}
 			return m, nil
 		}
 		if !m.composing() {
@@ -232,6 +277,20 @@ func (m *issueModel) resetEditor() {
 	m.editor.Blur()
 	m.editor.Reset()
 	m.composeErr = nil
+	m.closeMode = issueNoClose
+}
+
+func (m *issueModel) closeCmd(comment string) tea.Cmd {
+	m.posting = true
+	ctx, service, w, number := m.ctx, m.service, m.snapshot.Workspace, m.selected().Number
+	return func() tea.Msg {
+		if comment != "" {
+			if err := service.AddIssueComment(ctx, w, number, comment); err != nil {
+				return issuePostedMsg{err}
+			}
+		}
+		return issueClosedMsg{service.CloseIssue(ctx, w, number)}
+	}
 }
 
 func (m *issueModel) submit() tea.Cmd {
@@ -253,6 +312,9 @@ func (m *issueModel) submit() tea.Cmd {
 		m.composeErr = errors.New("Write a comment before posting.")
 		return nil
 	}
+	if m.closeMode == issueCloseWithComment {
+		return m.closeCmd(body)
+	}
 	m.posting = true
 	number := m.selected().Number
 	return func() tea.Msg {
@@ -268,9 +330,7 @@ func (m *issueModel) key(key string) tea.Cmd {
 		if !m.detail {
 			return tea.Quit
 		}
-		m.cancelRead()
-		m.detail, m.loading, m.comments, m.lines = false, false, nil, nil
-		m.readErr, m.notice, m.scroll = nil, "", 0
+		m.leaveThread()
 	case "r":
 		if !m.loading {
 			m.notice, m.readErr = "", nil
@@ -282,15 +342,24 @@ func (m *issueModel) key(key string) tea.Cmd {
 		}
 	case "enter":
 		if !m.detail && !m.loading && len(m.snapshot.Issues) > 0 {
+			m.notice = ""
 			return m.openIssue()
 		}
 	case "n":
 		if !m.detail && !m.loading && m.readErr == nil {
+			m.notice = ""
 			m.sizeEditor()
 			return m.title.Focus()
 		}
-	case "c":
+	case "x":
 		if m.detail && !m.loading {
+			m.closeMode = issueConfirmClose
+		}
+	case "c", "X":
+		if m.detail && !m.loading {
+			if key == "X" {
+				m.closeMode = issueCloseWithComment
+			}
 			m.sizeEditor()
 			return m.editor.Focus()
 		}
@@ -346,6 +415,16 @@ func (m *issueModel) listLines() []string {
 	return lines
 }
 
+func issueErrorDetail(err error) string {
+	detail := err.Error()
+	var typed *domain.Error
+	if errors.As(err, &typed) && typed.Message != "" {
+		detail = typed.Message
+	}
+	detail = domain.RedactURLUserInfo(ansi.Strip(detail))
+	return strings.Join(strings.Fields(detail), " ")
+}
+
 func (m *issueModel) View() string {
 	header := prAppBadge.Render("Issues") + "  " + prBoldStyle.Render(ansi.Strip(m.snapshot.Workspace.Repo))
 	subtitle := dimStyle.Render(fmt.Sprintf("Open issues: %d", len(m.snapshot.Issues)))
@@ -362,13 +441,20 @@ func (m *issueModel) View() string {
 	} else if m.detail {
 		issue := m.selected()
 		subtitle = prHeadingStyle.Render(fmt.Sprintf("#%d ", issue.Number)) + prBoldStyle.Render(issue.Title)
-		help = keyHints(m.width, "c", "comment", "esc", "back", "↑↓", "scroll", "r", "refresh", "g/G", "top/bottom", "q", "quit")
+		help = keyHints(m.width, "c", "comment", "x", "close", "X", "close with comment", "esc", "back", "↑↓", "scroll", "r", "refresh", "g/G", "top/bottom", "q", "quit")
 		body = m.lines[m.scroll:min(len(m.lines), m.scroll+m.bodyHeight())]
-		if m.editor.Focused() {
+		if m.closeMode == issueConfirmClose {
+			status, err = fmt.Sprintf("Close #%d? [y/N]", issue.Number), nil
+			help = keyHints(m.width, "y", "close", "esc", "cancel")
+		} else if m.editor.Focused() {
 			notice, err = "", m.composeErr
 			body = strings.Split(m.editor.View(), "\n")
 			help = keyHints(m.width, "ctrl+s", "post", "esc", "cancel", "enter", "newline")
 			status = "New comment"
+			if m.closeMode == issueCloseWithComment {
+				status = fmt.Sprintf("Close #%d with comment", issue.Number)
+				help = keyHints(m.width, "ctrl+s", "post and close", "esc", "cancel", "enter", "newline")
+			}
 		} else if m.loading {
 			status += " Loading comments…"
 		} else if status == "" && err == nil {
@@ -389,15 +475,11 @@ func (m *issueModel) View() string {
 		status, help = "Posting comment…", ""
 		if !m.detail {
 			status = "Creating issue…"
+		} else if m.closeMode != issueNoClose {
+			status = fmt.Sprintf("Closing #%d…", m.selected().Number)
 		}
 	} else if err != nil {
-		detail := err.Error()
-		var typed *domain.Error
-		if errors.As(err, &typed) && typed.Message != "" {
-			detail = typed.Message
-		}
-		detail = domain.RedactURLUserInfo(ansi.Strip(detail))
-		status = errorStyle.Render(strings.TrimSpace(notice + " " + strings.Join(strings.Fields(detail), " ")))
+		status = errorStyle.Render(strings.TrimSpace(notice + " " + issueErrorDetail(err)))
 	}
 	lines := []string{header, subtitle}
 	lines = append(lines, body[:min(len(body), m.bodyHeight())]...)
