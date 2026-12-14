@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -16,18 +17,32 @@ type fakeCI struct {
 	readRun, readJob int64
 	loads, requests  int
 	workflow         string
+	filter, ref      string
+	params           []pullrequest.CIParameter
+	paramErr         error
+	forge            pullrequest.Forge
 	draft            pullrequest.Dispatch
 	err              error
 }
 
 func (s *fakeCI) LoadCI(context.Context) (pullrequest.CISnapshot, error) {
 	s.loads++
-	w := pullrequest.Workspace{Repo: "org/repo", Branch: "local", UpstreamBranch: "release/v1"}
+	w := pullrequest.Workspace{Repo: "org/repo", Branch: "local", UpstreamBranch: "release/v1", Forge: s.forge}
 	return pullrequest.CISnapshot{Workspace: w, Runs: s.runs}, nil
 }
 
 func (s *fakeCI) Workflows(context.Context, pullrequest.Workspace) ([]pullrequest.Workflow, error) {
 	return []pullrequest.Workflow{{ID: "ci.yml", Name: "CI"}, {ID: "deploy.yml", Name: "Deploy"}}, nil
+}
+
+func (s *fakeCI) WorkflowRuns(_ context.Context, _ pullrequest.Workspace, id string) ([]pullrequest.CIRun, error) {
+	s.filter = id
+	return []pullrequest.CIRun{{ID: 42, Number: "17", Title: "Rare release"}}, nil
+}
+
+func (s *fakeCI) Parameters(_ context.Context, _ pullrequest.Workspace, workflow pullrequest.Workflow, ref string) ([]pullrequest.CIParameter, error) {
+	s.ref, s.workflow = ref, workflow.ID
+	return s.params, s.paramErr
 }
 
 func (s *fakeCI) Dispatch(_ context.Context, w pullrequest.Workspace, id string, d pullrequest.Dispatch) error {
@@ -83,10 +98,21 @@ func TestCIJobsRefreshAndLateReads(t *testing.T) {
 }
 
 func TestCIDispatchFromEmptyListAndRetry(t *testing.T) {
-	s := &fakeCI{err: errors.New("missing parameter")}
+	s := &fakeCI{err: errors.New("missing parameter"), params: []pullrequest.CIParameter{
+		{Name: "stage", Type: "choice", Description: "Target environment", Options: []string{"dev", "qa", "prod"}, Default: "dev", HasDefault: true},
+		{Name: "query", Type: "string"}, {Name: "region", Type: "string"},
+	}}
 	m := newCIModel(t.Context(), s)
 	drain(t, m, m.Init())
-	press(t, m, "n", "j", "enter", "tab", "stage=qa", "enter", "query=a=b c")
+	press(t, m, "n", "j", "enter", "tab")
+	if !strings.Contains(plain(m), "Target environment") || !strings.Contains(plain(m), "dev") {
+		t.Fatalf("missing definition: %s", plain(m))
+	}
+	press(t, m, "enter")
+	if !strings.Contains(plain(m), "prod") {
+		t.Fatalf("missing options: %s", plain(m))
+	}
+	press(t, m, "j", "enter", "enter", "j", "esc", "tab", "a=b c")
 	save := tea.KeyMsg{Type: tea.KeyCtrlS}
 	_, send := m.Update(save)
 	if _, duplicate := m.Update(save); duplicate != nil || !strings.Contains(plain(m), "Requesting run") {
@@ -96,11 +122,11 @@ func TestCIDispatchFromEmptyListAndRetry(t *testing.T) {
 	if s.requests != 1 || s.workflow != "deploy.yml" || s.draft.Ref != "release/v1" || s.draft.Inputs["query"] != "a=b c" || s.draft.Inputs["stage"] != "qa" {
 		t.Fatalf("sent %+v", s)
 	}
-	if !strings.Contains(plain(m), "missing parameter") || !strings.Contains(plain(m), "stage=qa") {
+	if !strings.Contains(plain(m), "missing parameter") || !strings.Contains(plain(m), "qa") {
 		t.Fatalf("lost draft or error:\n%s", plain(m))
 	}
 	s.err = nil
-	press(t, m, "enter", "region=west")
+	press(t, m, "tab", "west")
 	_, retry := m.Update(save)
 	drain(t, m, retry)
 	if s.draft.Inputs["region"] != "west" || s.requests != 2 || s.loads != 2 || !strings.Contains(plain(m), "Run requested") {
@@ -108,29 +134,99 @@ func TestCIDispatchFromEmptyListAndRetry(t *testing.T) {
 	}
 }
 
-func TestCIInvalidAndCancelledDispatch(t *testing.T) {
-	s := &fakeCI{}
+func TestCIRefChangeReloadsBeforeDispatch(t *testing.T) {
+	s := &fakeCI{params: []pullrequest.CIParameter{{Name: "version", Required: true}}}
 	m := newCIModel(t.Context(), s)
 	drain(t, m, m.Init())
-	press(t, m, "n")
+	press(t, m, "n", "enter")
 	save := tea.KeyMsg{Type: tea.KeyCtrlS}
-	for _, params := range []string{"bad", "=value", "x=1\nx=2"} {
-		press(t, m, "enter", "tab")
-		m.inputs.SetValue(params)
-		if _, cmd := m.Update(save); cmd != nil || m.err == nil {
-			t.Fatalf("accepted %q", params)
-		}
-		press(t, m, "esc")
+	if _, cmd := m.Update(save); cmd != nil || !strings.Contains(plain(m), "version: a value is required") {
+		t.Fatalf("missing required validation: %s", plain(m))
 	}
-	press(t, m, "enter")
-	m.ref.Reset()
+	press(t, m, "1.0", "tab")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
 	if _, cmd := m.Update(save); cmd != nil || m.err == nil {
 		t.Fatal("accepted empty ref")
 	}
 	press(t, m, "feature")
+	s.params = nil
+	_, reload := m.Update(save)
+	drain(t, m, reload)
+	if s.requests != 0 || s.ref != "feature" || strings.Contains(plain(m), "version") {
+		t.Fatalf("stale definition: %+v\n%s", s, plain(m))
+	}
 	_, send := m.Update(save)
 	drain(t, m, send)
 	if s.requests != 1 || s.draft.Ref != "feature" || len(s.draft.Inputs) != 0 {
 		t.Fatalf("unexpected dispatch after cancel: %+v", s)
+	}
+}
+
+func TestCIWorkflowSidebar(t *testing.T) {
+	s := &fakeCI{runs: []pullrequest.CIRun{{Number: "50", Title: "Recent build"}}}
+	m := newCIModel(t.Context(), s)
+	drain(t, m, m.Init())
+	if !strings.Contains(plain(m), "Workflows") || !strings.Contains(plain(m), "Deploy") || !strings.Contains(plain(m), "Recent build") {
+		t.Fatalf("missing sidebar: %s", plain(m))
+	}
+	press(t, m, "tab", "j", "j", "enter", "r")
+	if s.filter != "deploy.yml" || !strings.Contains(plain(m), "Rare release") || strings.Contains(plain(m), "Recent build") {
+		t.Fatalf("wrong history: %s", plain(m))
+	}
+	press(t, m, "n")
+	if m.screen != ciForm || s.workflow != "deploy.yml" || s.ref != "release/v1" {
+		t.Fatalf("wrong form: %s", plain(m))
+	}
+	press(t, m, "esc", "enter")
+	if s.readRun != 42 {
+		t.Fatalf("wrong run: %d", s.readRun)
+	}
+	press(t, m, "esc")
+	m.Update(tea.WindowSizeMsg{Width: 38, Height: 8})
+	press(t, m, "tab", "g")
+	if !strings.Contains(plain(m), "All runs") || strings.Contains(plain(m), "Rare release") {
+		t.Fatalf("narrow sidebar: %s", plain(m))
+	}
+	press(t, m, "enter")
+	if !strings.Contains(plain(m), "Recent build") {
+		t.Fatalf("did not clear filter: %s", plain(m))
+	}
+}
+
+func TestCIFormRejectsStaleOrFailedParameterReads(t *testing.T) {
+	s := &fakeCI{params: []pullrequest.CIParameter{{Name: "old"}}}
+	m := newCIModel(t.Context(), s)
+	drain(t, m, m.Init())
+	press(t, m, "n")
+	_, pending := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	late := pending()
+	press(t, m, "-new")
+	s.paramErr = errors.New("no workflow at ref")
+	press(t, m, "enter")
+	m.Update(late)
+	if !strings.Contains(plain(m), "no workflow at ref") || strings.Contains(plain(m), "old") {
+		t.Fatal(plain(m))
+	}
+	_, retry := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	drain(t, m, retry)
+	if s.requests != 0 {
+		t.Fatal("dispatched without the current definition")
+	}
+}
+
+func TestCIAzureChoiceAndListDispatch(t *testing.T) {
+	s := &fakeCI{forge: pullrequest.ForgeAzureDevOps, params: []pullrequest.CIParameter{
+		{Name: "regions", Type: "stringList", Label: "Destinations", Options: []string{"west", "east"}, Default: `["west"]`, HasDefault: true},
+		{Name: "dryRun", Type: "boolean", Options: []string{"false", "true"}, Default: "false", HasDefault: true},
+		{Name: "count", Type: "number", Default: "3", HasDefault: true},
+	}}
+	m := newCIModel(t.Context(), s)
+	drain(t, m, m.Init())
+	press(t, m, "n", "enter", "tab", "enter", "j", " ", "enter", "tab", "enter", "j", "enter")
+	_, send := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	drain(t, m, send)
+	data, _ := json.Marshal(s.draft.Inputs)
+	if string(data) != `{"count":3,"dryRun":true,"regions":["west","east"]}` {
+		t.Fatalf("wrong parameter types: %s", data)
 	}
 }

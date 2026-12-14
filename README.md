@@ -272,23 +272,26 @@ across branches. GitHub Actions, Gitea Actions, and Azure Pipelines use the same
 credentials as the [pull request viewer](#pull-request-viewer). Azure results are filtered to the
 checkout's repository. Starting runs requires Actions write access or Azure Build (read & execute).
 
+Press `tab` or `←` to focus the workflow or pipeline sidebar. Use `↑`/`↓` or `j`/`k` and press
+`enter` to load that workflow's runs. Select **All runs** to clear the filter. On narrow terminals,
+the sidebar takes over the list while focused. Older Gitea versions without per-workflow history
+filter the latest 50 repository runs.
+
 Use `↑`/`↓` or `j`/`k` to select a run. Press `enter` to see its jobs, then `enter` for steps and
 logs. Single jobs and Azure builds open directly. In a log, `e`/`E` jumps between errors and `n`/`p`
 between steps. Press `r` to refresh the current view, `esc` to go back, or `q` to quit.
 
-Press `n` on the run list, even when empty, and choose a workflow or pipeline. Edit the ref
-(defaults to the tracked branch, then the current branch). Use `refs/tags/v1.2` for a tag.
-Press `tab` to enter optional parameters, one `name=value` per line, for example:
+Press `n` to start the highlighted or filtered workflow, even if it has no runs. From **All runs**,
+`n` opens the workflow picker. The form reads `workflow_dispatch.inputs` from the Actions workflow
+or top-level `parameters` from the Azure pipeline YAML at the selected ref. The ref defaults to the
+tracked branch, then the current branch. To change it, edit **Ref** and press `enter` to reload
+the fields. Use `refs/tags/v1.2` for a tag.
 
-```text
-environment=staging
-dry_run=true
-```
-
+Use `tab`/`shift+tab` or `↑`/`↓` to move between fields. Defaults are filled in and `*` marks
+required fields. Press `enter` on a `▾` field to open its options, move to a value, then press
+`enter` to select it or `esc` to keep the previous value. For Azure `stringList` parameters, toggle
+items with `space` and press `enter` to apply. Other structured Azure inputs accept JSON.
 Press `ctrl+s` to request the run or `esc` to cancel. The form keeps your entries on failure.
-The Actions picker lists active workflows; the selected workflow must define `workflow_dispatch`.
-Use its input names, or the pipeline's template parameter names on Azure. Values are sent as
-strings, including any additional `=` characters. Omit a line to use the provider's default.
 
 ## Issue Viewer
 

@@ -3,6 +3,7 @@ package pullrequest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -30,17 +31,19 @@ type CISnapshot struct {
 // Workflow.ID is a GitHub filename, Gitea workflow-relative path or Azure pipeline ID.
 type Workflow struct {
 	ID, Name string
+	Path     string // Gitea can use a custom workflows directory.
 }
 
 type Dispatch struct {
-	Ref    string            `json:"ref"`
-	Inputs map[string]string `json:"inputs,omitempty"`
+	Ref    string         `json:"ref"`
+	Inputs map[string]any `json:"inputs,omitempty"`
 }
 
 type ciForge interface {
-	runs(context.Context, Workspace) ([]CIRun, error)
+	runs(context.Context, Workspace, string) ([]CIRun, error)
 	runJobs(context.Context, Workspace, CIRun) ([]Check, error)
 	workflows(context.Context, Workspace) ([]Workflow, error)
+	parameters(context.Context, Workspace, Workflow, string) ([]CIParameter, error)
 	dispatch(context.Context, Workspace, string, Dispatch) error
 }
 
@@ -53,8 +56,21 @@ func (c *Client) LoadCI(ctx context.Context) (CISnapshot, error) {
 	if err != nil {
 		return CISnapshot{}, err
 	}
-	runs, err := f.runs(ctx, w)
+	runs, err := f.runs(ctx, w, "")
 	return CISnapshot{Workspace: w, Runs: runs}, err
+}
+
+// WorkflowRuns loads the selected workflow's own history so infrequent
+// releases are still available beyond the first page of repository runs.
+func (c *Client) WorkflowRuns(ctx context.Context, w Workspace, id string) ([]CIRun, error) {
+	if !validWorkflowID(w.Forge, id) {
+		return nil, errors.New("invalid workflow ID")
+	}
+	f, err := c.forge(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	return f.runs(ctx, w, id)
 }
 
 func (c *Client) Workflows(ctx context.Context, w Workspace) ([]Workflow, error) {
@@ -72,7 +88,8 @@ func validWorkflowID(forge Forge, id string) bool {
 		return false
 	}
 	if forge == ForgeAzureDevOps {
-		return true // The Azure adapter validates the numeric pipeline ID.
+		n, err := strconv.ParseInt(id, 10, 64)
+		return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 	}
 	return (forge == ForgeGitea || !strings.Contains(id, "/")) && (path.Ext(id) == ".yml" || path.Ext(id) == ".yaml")
 }
@@ -145,16 +162,40 @@ func (a actionRuns) list() []CIRun {
 	return runs
 }
 
-func (g githubForge) runs(ctx context.Context, w Workspace) ([]CIRun, error) {
+func (g githubForge) runs(ctx context.Context, w Workspace, id string) ([]CIRun, error) {
 	var result actionRuns
-	err := g.actions(ctx, w, "runs?per_page=50", &result)
+	endpoint := "runs?per_page=50"
+	if id != "" {
+		endpoint = "workflows/" + url.PathEscape(id) + "/" + endpoint
+	}
+	err := g.actions(ctx, w, endpoint, &result)
 	return result.list(), err
 }
 
-func (g giteaForge) runs(ctx context.Context, w Workspace) ([]CIRun, error) {
+func (g giteaForge) runs(ctx context.Context, w Workspace, id string) ([]CIRun, error) {
 	var result actionRuns
-	err := g.actions(ctx, w, "runs?limit=50", &result)
-	return result.list(), err
+	if id != "" {
+		err := g.actions(ctx, w, "workflows/"+url.PathEscape(id)+"/runs?limit=50", &result)
+		if err == nil || domain.CodeOf(err) != domain.ErrorCodeNotFound {
+			return result.list(), err
+		}
+	}
+	// Older Gitea versions only expose repository-wide runs. Match the
+	// workflow path, never the display name or basename.
+	if err := g.actions(ctx, w, "runs?limit=50", &result); err != nil {
+		return nil, err
+	}
+	if id != "" {
+		filtered := result.Runs[:0]
+		for _, run := range result.Runs {
+			filename, _, _ := strings.Cut(run.Path, "@refs/")
+			if filename == id {
+				filtered = append(filtered, run)
+			}
+		}
+		result.Runs = filtered
+	}
+	return result.list(), nil
 }
 
 func (c *Client) RunJobs(ctx context.Context, w Workspace, run CIRun) ([]Check, error) {
@@ -226,7 +267,7 @@ func (g githubForge) workflows(ctx context.Context, w Workspace) ([]Workflow, er
 
 func (g giteaForge) workflows(ctx context.Context, w Workspace) ([]Workflow, error) {
 	var result struct {
-		Workflows []struct{ ID, Name, State string }
+		Workflows []struct{ ID, Name, State, Path string }
 	}
 	if err := g.actions(ctx, w, "workflows", &result); err != nil {
 		return nil, err
@@ -234,14 +275,14 @@ func (g giteaForge) workflows(ctx context.Context, w Workspace) ([]Workflow, err
 	var workflows []Workflow
 	for _, item := range result.Workflows {
 		if item.State == "active" && validWorkflowID(ForgeGitea, item.ID) {
-			workflows = append(workflows, Workflow{ID: item.ID, Name: cleanLine(item.Name)})
+			workflows = append(workflows, Workflow{ID: item.ID, Name: cleanLine(item.Name), Path: item.Path})
 		}
 	}
 	return workflows, nil
 }
 
 func (g githubForge) dispatch(ctx context.Context, w Workspace, id string, d Dispatch) error {
-	d.Ref = strings.TrimPrefix(strings.TrimPrefix(d.Ref, "refs/heads/"), "refs/tags/")
+	d.Ref = shortRef(d.Ref)
 	payload, err := json.Marshal(d)
 	if err != nil {
 		return err

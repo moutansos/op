@@ -2,9 +2,122 @@ package pullrequest
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestGitHubReleaseParametersAndFilteredHistory(t *testing.T) {
+	const gh = "gh api --hostname github.com "
+	const repo = "repos/moutansos/op/"
+	runner := &fakeRunner{responses: map[string]response{
+		gh + repo + "actions/workflows/release.yml/runs?per_page=50": {output: `{"workflow_runs":[{"id":74,"name":"Release"}]}`},
+		gh + "-H Accept: application/vnd.github.raw+json " + repo + "contents/.github/workflows/release.yml?ref=release%2Fv2": {output: `
+name: Release
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version
+        type: choice
+        required: true
+        options: [1.00, '2.00', nightly]
+        default: 2.00
+      dry_run: {type: boolean, default: false}
+      deploy_to: {type: environment}
+      count: {type: number, default: 0}
+      notes: {description: Optional release notes}
+jobs:
+  publish:
+    steps: [{run: 'echo hello'}]
+`},
+		gh + "--paginate --jq .environments[].name " + repo + "environments?per_page=100": {output: "staging\nproduction\n"},
+	}}
+	c := NewWithRunner("/repos/op", runner, allowAll)
+	flow := Workflow{ID: "release.yml"}
+	runs, err := c.WorkflowRuns(t.Context(), githubWorkspace, flow.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != 74 {
+		t.Fatalf("history: %+v, %v", runs, err)
+	}
+	p, err := c.Parameters(t.Context(), githubWorkspace, flow, "release/v2")
+	if err != nil || len(p) != 5 {
+		t.Fatalf("parameters: %+v, %v", p, err)
+	}
+	if p[0].Name != "version" || !p[0].Required || p[0].Description != "Release version" || p[0].Default != "2.00" || !slices.Equal(p[0].Options, []string{"1.00", "2.00", "nightly"}) {
+		t.Fatalf("release choices: %+v", p[0])
+	}
+	if !p[1].HasDefault || p[1].Default != "false" || len(p[1].Options) != 2 || !slices.Equal(p[2].Options, []string{"staging", "production"}) || p[3].Default != "0" || p[4].Type != "string" || p[4].Required {
+		t.Fatalf("wrong field definitions: %+v", p)
+	}
+}
+
+func TestActionsDispatchTriggerForms(t *testing.T) {
+	for _, yaml := range []string{"on: workflow_dispatch", "on: [push, workflow_dispatch]", "'on': {workflow_dispatch: null}"} {
+		if fields, err := actionsParameters([]byte(yaml)); err != nil || len(fields) != 0 {
+			t.Fatalf("%s: %+v, %v", yaml, fields, err)
+		}
+	}
+	for _, yaml := range []string{"on: push", "on: {workflow_call: {inputs: {internal: {}}}}", "on: {workflow_dispatch: {inputs: [bad]}}", `on: {workflow_dispatch: {inputs: {a: {options: ["bad\u001b"]}}}}`} {
+		if _, err := actionsParameters([]byte(yaml)); err == nil {
+			t.Fatalf("accepted %s", yaml)
+		}
+	}
+}
+
+func TestGiteaWorkflowHistoryFallbackAndParameters(t *testing.T) {
+	const base = "GET /api/v1/repos/mSyke/agents/"
+	server := newFakeGitea(t, map[string]route{
+		base + "actions/workflows/prod%2Fdeploy%20now.yml/runs?limit=50":       {status: 404},
+		base + "actions/runs?limit=50":                                         {body: `{"workflow_runs":[{"id":4,"path":"prod/deploy now.yml@refs/heads/main"},{"id":5,"path":"deploy now.yml@refs/heads/main"}]}`},
+		base + "raw/.github/workflows/prod/deploy%20now.yml?ref=feature%2Fnew": {body: `on: {workflow_dispatch: {inputs: {target: {type: choice, options: [us, eu]}}}}`},
+	})
+	c := server.client(&fakeRunner{})
+	flow := Workflow{ID: "prod/deploy now.yml", Path: ".github/workflows/prod/deploy now.yml"}
+	runs, err := c.WorkflowRuns(t.Context(), giteaWorkspace, flow.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != 4 {
+		t.Fatalf("history: %+v, %v", runs, err)
+	}
+	p, err := c.Parameters(t.Context(), giteaWorkspace, flow, "feature/new")
+	if err != nil || len(p) != 1 || !slices.Equal(p[0].Options, []string{"us", "eu"}) {
+		t.Fatalf("parameters: %+v, %v", p, err)
+	}
+}
+
+func TestAzurePipelineHistoryAndParametersAtTag(t *testing.T) {
+	const base = "GET /acme/My%20Project/_apis/"
+	server := newFakeAzure(t, map[string]route{
+		"GET " + azureRepoAPI + "?api-version=7.1": {body: `{"id":"web-id"}`},
+		base + "build/builds?$top=50&queryOrder=queueTimeDescending&definitions=42&repositoryId=web-id&repositoryType=TfsGit&api-version=7.1": {body: `{"value":[{"id":123}]}`},
+		base + "pipelines/42?api-version=7.1": {body: `{"configuration":{"path":"/build/release.yml"}}`},
+		"GET " + azureRepoAPI + "/items?path=%2Fbuild%2Frelease.yml&versionDescriptor.version=v2&versionDescriptor.versionType=tag&api-version=7.1": {body: `
+parameters:
+- name: ring
+  displayName: Release ring
+  type: string
+  values: [canary, stable]
+  default: canary
+- name: regions
+  type: stringList
+  values: [west, east]
+  default: [west]
+- name: revision
+  type: number
+- name: flags
+  type: object
+  default: {skipTests: false}
+`},
+	})
+	c := server.client(&fakeRunner{})
+	runs, err := c.WorkflowRuns(t.Context(), azureWorkspace, "42")
+	if err != nil || len(runs) != 1 || runs[0].ID != 123 {
+		t.Fatalf("history: %+v, %v", runs, err)
+	}
+	p, err := c.Parameters(t.Context(), azureWorkspace, Workflow{ID: "42"}, "refs/tags/v2")
+	if err != nil || len(p) != 4 || p[0].Label != "Release ring" || !slices.Equal(p[0].Options, []string{"canary", "stable"}) || p[0].Required || p[1].Default != `["west"]` || !p[2].Required || p[3].Default != `{"skipTests":false}` {
+		t.Fatalf("parameters: %+v, %v", p, err)
+	}
+}
 
 func TestGitHubCIRunsAndDispatch(t *testing.T) {
 	ctx := t.Context()
@@ -36,7 +149,7 @@ func TestGitHubCIRunsAndDispatch(t *testing.T) {
 		t.Fatalf("workflows: %+v, %v", flows, err)
 	}
 	const value = `a=b "private" $HOME`
-	d := Dispatch{Ref: "refs/heads/feature/foo", Inputs: map[string]string{"stage": value}}
+	d := Dispatch{Ref: "refs/heads/feature/foo", Inputs: map[string]any{"stage": value}}
 	if err := c.Dispatch(ctx, s.Workspace, flows[0].ID, d); err != nil || !runner.called(post) {
 		t.Fatalf("dispatch: %v, %v", err, runner.calls)
 	}
@@ -79,7 +192,7 @@ func TestGiteaCIRunJobIDsAndWorkflowFilenames(t *testing.T) {
 	if err != nil || len(flows) != 2 || flows[0].ID != "deploy now.yaml" || flows[1].ID != "production/deploy now.yaml" {
 		t.Fatalf("workflows: %+v, %v", flows, err)
 	}
-	d := Dispatch{Ref: "main", Inputs: map[string]string{"dryRun": "true"}}
+	d := Dispatch{Ref: "main", Inputs: map[string]any{"dryRun": "true"}}
 	if err := c.Dispatch(ctx, s.Workspace, flows[1].ID, d); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +226,7 @@ func TestAzureCIUsesRepositoryFilterAndTemplateParameters(t *testing.T) {
 	if err != nil || len(flows) != 1 || flows[0].ID != "42" {
 		t.Fatalf("pipelines: %+v, %v", flows, err)
 	}
-	d := Dispatch{Ref: "refs/tags/v2", Inputs: map[string]string{"stage": "qa"}}
+	d := Dispatch{Ref: "refs/tags/v2", Inputs: map[string]any{"stage": "qa"}}
 	if err := c.Dispatch(ctx, s.Workspace, flows[0].ID, d); err != nil {
 		t.Fatal(err)
 	}

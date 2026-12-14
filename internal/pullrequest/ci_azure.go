@@ -30,7 +30,7 @@ func (a azureForge) buildList(ctx context.Context, w Workspace, endpoint string,
 	return nil
 }
 
-func (a azureForge) runs(ctx context.Context, w Workspace) ([]CIRun, error) {
+func (a azureForge) runs(ctx context.Context, w Workspace, id string) ([]CIRun, error) {
 	var result struct {
 		Value []struct {
 			ID                                                               int64
@@ -40,7 +40,11 @@ func (a azureForge) runs(ctx context.Context, w Workspace) ([]CIRun, error) {
 			QueueTime                                                        time.Time
 		}
 	}
-	if err := a.buildList(ctx, w, "builds?$top=50&queryOrder=queueTimeDescending&", &result); err != nil {
+	endpoint := "builds?$top=50&queryOrder=queueTimeDescending&"
+	if id != "" {
+		endpoint += "definitions=" + id + "&"
+	}
+	if err := a.buildList(ctx, w, endpoint, &result); err != nil {
 		return nil, err
 	}
 	var runs []CIRun
