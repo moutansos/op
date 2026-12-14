@@ -189,7 +189,7 @@ func (m *ciModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.posting, m.err = false, msg.err
 		if msg.err == nil {
 			m.notice = "Run requested. Refresh if it hasn't appeared yet."
-			if m.sidebar {
+			if m.sidebar || (m.fromPicker && m.filter > 0) {
 				// A run started from a highlighted sidebar entry may belong
 				// to a different workflow than the currently displayed runs.
 				m.filter, m.run, m.snapshot.Runs = m.workflow+1, 0, nil

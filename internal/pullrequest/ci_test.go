@@ -24,7 +24,7 @@ on:
         required: true
         options: [1.00, '2.00', nightly]
         default: 2.00
-      dry_run: {type: boolean, default: false}
+      dry_run: {type: boolean, default: False}
       deploy_to: {type: environment}
       count: {type: number, default: 0}
       notes: {description: Optional release notes}
@@ -67,10 +67,15 @@ func TestActionsDispatchTriggerForms(t *testing.T) {
 
 func TestGiteaWorkflowHistoryFallbackAndParameters(t *testing.T) {
 	const base = "GET /api/v1/repos/mSyke/agents/"
+	const branchSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const tagSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	server := newFakeGitea(t, map[string]route{
-		base + "actions/workflows/prod%2Fdeploy%20now.yml/runs?limit=50":       {status: 404},
-		base + "actions/runs?limit=50":                                         {body: `{"workflow_runs":[{"id":4,"path":"prod/deploy now.yml@refs/heads/main"},{"id":5,"path":"deploy now.yml@refs/heads/main"}]}`},
-		base + "raw/.github/workflows/prod/deploy%20now.yml?ref=feature%2Fnew": {body: `on: {workflow_dispatch: {inputs: {target: {type: choice, options: [us, eu]}}}}`},
+		base + "actions/workflows/prod%2Fdeploy%20now.yml/runs?limit=50":      {status: 404},
+		base + "actions/runs?limit=50":                                        {body: `{"workflow_runs":[{"id":4,"path":"prod/deploy now.yml@refs/heads/main"},{"id":5,"path":"deploy now.yml@refs/heads/main"}]}`},
+		base + "branches/feature/new":                                         {body: `{"name":"feature/new","commit":{"id":"` + branchSHA + `"}}`},
+		base + "tags/feature/new":                                             {body: `{"name":"feature/new","commit":{"sha":"` + tagSHA + `"}}`},
+		base + "raw/.github/workflows/prod/deploy%20now.yml?ref=" + branchSHA: {body: `on: {workflow_dispatch: {inputs: {target: {type: choice, options: [us, eu]}}}}`},
+		base + "raw/.github/workflows/prod/deploy%20now.yml?ref=" + tagSHA:    {body: `on: {workflow_dispatch: {inputs: {version: {required: true}}}}`},
 	})
 	c := server.client(&fakeRunner{})
 	flow := Workflow{ID: "prod/deploy now.yml", Path: ".github/workflows/prod/deploy now.yml"}
@@ -81,6 +86,13 @@ func TestGiteaWorkflowHistoryFallbackAndParameters(t *testing.T) {
 	p, err := c.Parameters(t.Context(), giteaWorkspace, flow, "feature/new")
 	if err != nil || len(p) != 1 || !slices.Equal(p[0].Options, []string{"us", "eu"}) {
 		t.Fatalf("parameters: %+v, %v", p, err)
+	}
+	p, err = c.Parameters(t.Context(), giteaWorkspace, flow, "refs/tags/feature/new")
+	if err != nil || len(p) != 1 || p[0].Name != "version" {
+		t.Fatalf("wrong tag definition: %+v, %v", p, err)
+	}
+	if _, err := c.Parameters(t.Context(), giteaWorkspace, flow, "missing"); err == nil {
+		t.Fatal("used default branch for unknown ref")
 	}
 }
 

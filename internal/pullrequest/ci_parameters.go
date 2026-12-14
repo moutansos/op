@@ -2,6 +2,7 @@ package pullrequest
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,12 +84,48 @@ func (g giteaForge) parameters(ctx context.Context, w Workspace, workflow Workfl
 	if !fs.ValidPath(path) || !strings.HasSuffix(path, "/"+workflow.ID) {
 		return nil, errors.New("invalid Gitea workflow path")
 	}
-	endpoint := g.repoPath(w, "/raw/"+(&url.URL{Path: path}).EscapedPath()+"?ref="+url.QueryEscape(shortRef(ref)))
+	// Gitea's raw-file endpoint prefers branches over tags and can fall
+	// back to the default branch for an unknown ref. Resolve it first.
+	sha, err := g.refCommit(ctx, w, ref)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := g.repoPath(w, "/raw/"+(&url.URL{Path: path}).EscapedPath()+"?ref="+sha)
 	data, err := g.request(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, g.fail(ctx, "ci.parameters", workflow.ID, "read workflow", err)
 	}
 	return actionsParameters(data)
+}
+
+func (g giteaForge) refCommit(ctx context.Context, w Workspace, ref string) (string, error) {
+	name := shortRef(ref)
+	if !fs.ValidPath(name) || name == "." || strings.Contains(name, `\`) {
+		return "", errors.New("invalid branch or tag")
+	}
+	collection := "/branches/"
+	if strings.HasPrefix(ref, "refs/tags/") {
+		collection = "/tags/"
+	}
+	data, err := g.request(ctx, http.MethodGet, g.repoPath(w, collection+(&url.URL{Path: name}).EscapedPath()), nil)
+	if err != nil {
+		return "", g.fail(ctx, "ci.parameters", w.Repo, "resolve branch or tag", err)
+	}
+	var result struct {
+		Name   string
+		Commit struct{ ID, SHA string }
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", err
+	}
+	sha := result.Commit.ID
+	if collection == "/tags/" {
+		sha = result.Commit.SHA
+	}
+	if _, err := hex.DecodeString(sha); err != nil || (len(sha) != 40 && len(sha) != 64) || result.Name != name {
+		return "", errors.New("Gitea did not resolve the requested branch or tag")
+	}
+	return sha, nil
 }
 
 func (a azureForge) parameters(ctx context.Context, w Workspace, workflow Workflow, ref string) ([]CIParameter, error) {
@@ -198,8 +235,13 @@ func parameterList(fields []yamlParameter, azure bool) ([]CIParameter, error) {
 			p.Options = field.Values
 			p.Required = field.Default.Kind == 0
 		}
-		if p.Type == "boolean" && len(p.Options) == 0 {
-			p.Options = []string{"false", "true"}
+		if p.Type == "boolean" {
+			if len(p.Options) == 0 {
+				p.Options = []string{"false", "true"}
+			}
+			for i, option := range p.Options {
+				p.Options[i] = strings.ToLower(option)
+			}
 		}
 		for _, option := range p.Options {
 			if clean(option) != option || strings.ContainsAny(option, "\r\n\t") {
@@ -210,6 +252,9 @@ func parameterList(fields []yamlParameter, azure bool) ([]CIParameter, error) {
 			p.HasDefault = true
 			if field.Default.Kind == yaml.ScalarNode {
 				p.Default = field.Default.Value
+				if p.Type == "boolean" {
+					p.Default = strings.ToLower(p.Default)
+				}
 			} else {
 				var value any
 				if err := field.Default.Decode(&value); err != nil {

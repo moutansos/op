@@ -16,7 +16,8 @@ import (
 
 type ciField struct {
 	pullrequest.CIParameter
-	input textinput.Model
+	input  textinput.Model
+	edited bool
 }
 
 type ciRunForm struct {
@@ -136,7 +137,7 @@ func (m *ciModel) updateForm(msg tea.Msg) tea.Cmd {
 			case " ", "right":
 				f.openChoices()
 			case "backspace":
-				field.input.Reset()
+				field.input.SetValue(field.Default)
 			}
 			return nil
 		}
@@ -145,6 +146,7 @@ func (m *ciModel) updateForm(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	field.input, cmd = field.input.Update(msg)
 	if field.input.Value() != before {
+		field.edited = true
 		m.err = nil
 		if f.focus == 0 && m.cancelRead != nil {
 			m.cancelRead()
@@ -186,6 +188,7 @@ func (f *ciRunForm) choiceKey(key string, height int) {
 			option = string(data)
 		}
 		field.input.SetValue(option)
+		field.edited = true
 		f.choosing = false
 	default:
 		f.choice = max(0, min(len(field.Options)-1, scrollPosition(key, f.choice, height)))
@@ -198,6 +201,11 @@ func (m *ciModel) submit() tea.Cmd {
 	d := pullrequest.Dispatch{Ref: f.ref(), Inputs: make(map[string]any)}
 	for i, field := range f.fields[1:] {
 		value := field.input.Value()
+		if value == "" && field.edited && !field.Required && field.Type == "string" && len(field.Options) == 0 {
+			// An explicit empty string overrides a non-empty default.
+			d.Inputs[field.Name] = ""
+			continue
+		}
 		if value == "" && (!field.Required || (field.HasDefault && strings.ContainsAny(field.Default, "\n\t"))) {
 			continue
 		}

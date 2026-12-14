@@ -193,6 +193,22 @@ func TestCIWorkflowSidebar(t *testing.T) {
 	}
 }
 
+func TestCISwitchWorkflowAndClearReleaseDefault(t *testing.T) {
+	s := &fakeCI{params: []pullrequest.CIParameter{
+		{Name: "suffix", Type: "string", HasDefault: true, Default: "-rc"},
+		{Name: "notes", Type: "string"},
+	}}
+	m := newCIModel(t.Context(), s)
+	drain(t, m, m.Init())
+	press(t, m, "tab", "j", "enter", "tab", "g", "n", "j", "enter", "tab")
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	_, send := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	drain(t, m, send)
+	if s.filter != "deploy.yml" || len(s.draft.Inputs) != 1 || s.draft.Inputs["suffix"] != "" {
+		t.Fatalf("filter: %s, inputs: %#v", s.filter, s.draft.Inputs)
+	}
+}
+
 func TestCIFormRejectsStaleOrFailedParameterReads(t *testing.T) {
 	s := &fakeCI{params: []pullrequest.CIParameter{{Name: "old"}}}
 	m := newCIModel(t.Context(), s)
