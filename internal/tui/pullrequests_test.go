@@ -8,8 +8,10 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/moutansos/op/internal/pullrequest"
+	"github.com/muesli/termenv"
 )
 
 type fakePullRequests struct {
@@ -467,6 +469,9 @@ func TestPullRequestViewerDiffTab(t *testing.T) {
 }
 
 func TestDiffTreeGroupsInterleavedPathsAndTracksFileJumps(t *testing.T) {
+	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
+	lipgloss.SetColorProfile(termenv.ANSI256)
+
 	files := []pullrequest.DiffFile{
 		{Path: "src/api/main.go"},
 		{Path: "README.md", Status: pullrequest.DiffDeleted, Deletions: 3},
@@ -492,14 +497,42 @@ func TestDiffTreeGroupsInterleavedPathsAndTracksFileJumps(t *testing.T) {
 		}
 	}
 
-	// With room for just one entry, the visible row must be the current file
-	// in patch order, even when the tree groups it with an earlier sibling.
-	for _, name := range []string{"D README.md", "M main.go", "R new.go"} {
-		model = press(t, model, "n")
-		view := model.(pullRequestModel).renderDiff(state, 100, 2)
-		if got := ansi.Strip(ansi.Truncate(view[1], 33, "")); !strings.Contains(got, name) {
-			t.Fatalf("sidebar after n = %q, want %q", got, name)
+	// The same row should be highlighted in the full tree and in a viewport
+	// with space for just one entry, including across a file boundary.
+	for _, step := range []struct {
+		key string
+		row int
+	}{{"n", 6}, {"n", 5}, {"n", 4}, {"p", 5}, {"k", 6}, {"j", 5}} {
+		model = press(t, model, step.key)
+		viewer := model.(pullRequestModel)
+		highlight := selectorSelectedStyle.Render(ansi.Strip(lines[step.row]))
+		full := viewer.renderDiff(state, 100, 7)
+		short := viewer.renderDiff(state, 100, 2)
+		if !strings.HasPrefix(full[step.row], highlight) || !strings.HasPrefix(short[1], highlight) {
+			t.Fatalf("after %s, want highlight on %q; full = %q, short = %q", step.key, want[step.row], full[step.row], short[1])
 		}
+	}
+}
+
+func TestDiffTreeAlignsSiblingsAndEscapesControlCharacters(t *testing.T) {
+	files := []pullrequest.DiffFile{
+		{Path: "a/b/c/d/x\ty", Additions: 1, Deletions: 1},
+		{Path: "a/b/c/d/z", Additions: 100, Deletions: 100},
+		{Path: "dir\nname/file\x1b"},
+	}
+	state := &prDiff{files: files, tree: buildDiffTree(files)}
+	lines := renderDiffSidebar(state, 0, 33, 9)
+	for i, line := range lines {
+		lines[i] = ansi.Strip(line)
+		if ansi.StringWidth(line) != 33 || strings.ContainsAny(lines[i], "\t\n\x1b") {
+			t.Fatalf("invalid sidebar line: %q", line)
+		}
+	}
+	if !strings.Contains(lines[5], `M x\ty`) || strings.Index(lines[5], "M ") != strings.Index(lines[6], "M ") {
+		t.Fatalf("misaligned siblings: %q, %q", lines[5], lines[6])
+	}
+	if !strings.Contains(lines[7], `dir\nname/`) || !strings.Contains(lines[8], `file\x1b`) {
+		t.Fatalf("missing escapes: %q, %q", lines[7], lines[8])
 	}
 }
 
@@ -515,7 +548,7 @@ func TestDiffTreeFitsDeepAndWideNames(t *testing.T) {
 			t.Fatalf("sidebar row does not fit: %q", line)
 		}
 	}
-	if got := ansi.Strip(lines[21]); !strings.Contains(got, "M …") || !strings.HasSuffix(got, ".go +12345 −6789") {
+	if got := collapseSpaces(ansi.Strip(lines[21])); !strings.Contains(got, "M …") || !strings.HasSuffix(got, "料.go +12345 −6789") {
 		t.Fatalf("truncated file = %q", got)
 	}
 }

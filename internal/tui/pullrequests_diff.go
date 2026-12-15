@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -119,6 +120,16 @@ func expandTabs(value string) string {
 	return strings.ReplaceAll(value, "\t", "    ")
 }
 
+// Git-quoted paths can decode to tabs, newlines or other terminal controls.
+// Show their escapes so a name always occupies a single, measurable row.
+func diffPathLabel(path string) string {
+	if strings.IndexFunc(path, unicode.IsControl) < 0 {
+		return path
+	}
+	quoted := strconv.Quote(path)
+	return quoted[1 : len(quoted)-1]
+}
+
 // renderDiff draws the diff tab: a file tree beside the diff on wide
 // terminals, or the diff alone.
 func (m pullRequestModel) renderDiff(state *prDiff, width, height int) []string {
@@ -164,9 +175,9 @@ func renderDiffRow(state *prDiff, row diffRow, width int) string {
 	case diffRowGap:
 		return ""
 	case diffRowFile:
-		name := file.Path
+		name := diffPathLabel(file.Path)
 		if file.Status == pullrequest.DiffRenamed {
-			name = file.OldPath + " → " + file.Path
+			name = diffPathLabel(file.OldPath) + " → " + name
 		}
 		base := diffFileHeaderStyle
 		header := base.Render(" ") + diffStatusLetterOn(file.Status, base) + base.Render("  "+name+"  ") + diffCountsOn(file.Additions, file.Deletions, base)
