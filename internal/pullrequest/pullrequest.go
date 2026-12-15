@@ -1,5 +1,5 @@
 // Package pullrequest links a project checkout to its forge issues, comments,
-// pull requests, checks, diffs, and merges. GitHub repositories use the gh
+// pull requests, CI runs, checks, diffs, and merges. GitHub repositories use the gh
 // CLI, which is never run through a shell. Azure DevOps repositories are
 // called over its REST API with a personal access token or the Azure CLI's
 // credentials. Every other
@@ -266,6 +266,7 @@ func NewWithDependencies(directory string, dependencies Dependencies) *Client {
 
 // forge is one host's implementation of the pull request operations.
 type forge interface {
+	ciForge
 	list(context.Context, Workspace) ([]PullRequest, error)
 	// merge returns false when the host accepted the merge without
 	// completing it, for example into a merge queue.

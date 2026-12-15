@@ -36,6 +36,7 @@ const chooseAnotherProjectID = "choose-another-project"
 const (
 	pullRequestsID = "pull-requests"
 	issuesID       = "issues"
+	ciID           = "ci"
 )
 
 // openInSessionIDPrefix marks selector-only items that open the project with
@@ -62,7 +63,7 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 		return r.runDashboard(ctx, args[1:])
 	case "tree":
 		return r.runTree(ctx, args[1:])
-	case "pr", issuesID:
+	case "pr", issuesID, ciID:
 		return r.runCheckoutViewer(ctx, args[0], args[1:])
 	case "serve":
 		return r.runServe(ctx, args[1:])
@@ -220,7 +221,8 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		actions = append(actions, tui.Action{Name: "vs-code", ID: actionpolicy.CodeID})
 	}
 	if project.GitState != domain.GitStateNotRepository {
-		actions = append(actions, tui.Action{Name: pullRequestsID, ID: pullRequestsID}, tui.Action{Name: issuesID, ID: issuesID})
+		actions = append(actions, tui.Action{Name: pullRequestsID, ID: pullRequestsID}, tui.Action{Name: issuesID, ID: issuesID},
+			tui.Action{Name: ciID, ID: ciID, Search: "ci runs workflows actions pipelines"})
 	}
 	if menu == currentProjectActions || menu == currentProjectPicker {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
@@ -230,7 +232,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 			return domain.FieldError(domain.ErrorCodeConfig, "cli.action", fmt.Sprintf("customCommands[%d].name", index), err.Error())
 		}
 		name := strings.ToLower(command.Name)
-		if name == issuesID || name == pullRequestsID {
+		if name == issuesID || name == pullRequestsID || name == ciID {
 			name += " (custom)"
 		}
 		actions = append(actions, tui.Action{Name: name, ID: command.Name, Custom: true})
@@ -265,6 +267,8 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 			return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
 		case issuesID:
 			return r.options.RunIssuesTUI(ctx, project.Path)
+		case ciID:
+			return r.options.RunCITUI(ctx, project.Path)
 		}
 		if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && includeOpeners {
 			return r.openInSession(ctx, service, project, profile)
@@ -352,6 +356,9 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 		if directory, err = r.options.Getwd(); err != nil {
 			return domain.NewError(domain.ErrorCodeInternal, "cli."+command, "read working directory", err)
 		}
+	}
+	if command == ciID {
+		return r.options.RunCITUI(ctx, directory)
 	}
 	if command == issuesID {
 		return r.options.RunIssuesTUI(ctx, directory)

@@ -485,9 +485,15 @@ func (g giteaForge) diff(ctx context.Context, workspace Workspace, pull PullRequ
 }
 
 func (g giteaForge) job(ctx context.Context, workspace Workspace, check Check) (Job, error) {
-	id, err := g.resolveJob(ctx, workspace, check)
-	if err != nil {
-		return Job{}, err
+	id := check.JobID
+	// Only status links can contain a legacy job index. The runs API
+	// supplies an authoritative job ID, even beyond the first page.
+	if !check.resolvedJobID {
+		var err error
+		id, err = g.resolveJob(ctx, workspace, check)
+		if err != nil {
+			return Job{}, err
+		}
 	}
 	path := g.repoPath(workspace, "/actions/jobs/"+strconv.FormatInt(id, 10))
 	data, err := g.request(ctx, http.MethodGet, path, nil)

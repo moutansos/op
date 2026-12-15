@@ -255,10 +255,14 @@ func (m pullRequestModel) jobHeader(width int) []string {
 	if state == nil || !state.loaded || len(state.job.Steps) == 0 {
 		return lines
 	}
+	return append(lines, jobSteps(state.job, width)...)
+}
+
+func jobSteps(job pullrequest.Job, width int) []string {
 	// Steps wrap as chips onto at most three lines.
 	var current strings.Builder
 	var steps []string
-	for _, step := range state.job.Steps {
+	for _, step := range job.Steps {
 		chip := checkIcon(step.State) + " " + step.Name
 		if step.State == pullrequest.CheckFail {
 			chip = checkIcon(step.State) + " " + errorStyle.Copy().Bold(true).Render(step.Name)
@@ -279,7 +283,7 @@ func (m pullRequestModel) jobHeader(width int) []string {
 		steps = append(steps[:2], ansi.Truncate(steps[2], max(1, width-2), "…")+dimStyle.Render(" …"))
 		steps = steps[:3]
 	}
-	return append(lines, steps...)
+	return steps
 }
 
 func (m pullRequestModel) bodyLines(width, height int) []string {
@@ -610,7 +614,10 @@ func (m pullRequestModel) checkLines(width, height int) []string {
 }
 
 func (m pullRequestModel) jobLines(width, height int) []string {
-	state := m.jobs[m.jobCheck.JobKey()]
+	return renderJobLines(m.jobs[m.jobCheck.JobKey()], m.scroll, width, height)
+}
+
+func renderJobLines(state *prJob, scroll, width, height int) []string {
 	switch {
 	case state == nil || (state.loading && !state.loaded):
 		return []string{"", dimStyle.Render("  Loading job…")}
@@ -623,7 +630,7 @@ func (m pullRequestModel) jobLines(width, height int) []string {
 	}
 	gutter := len(fmt.Sprint(len(state.lines)))
 	lines := make([]string, 0, height)
-	for index := m.scroll; index < min(len(state.lines), m.scroll+height); index++ {
+	for index := scroll; index < min(len(state.lines), scroll+height); index++ {
 		lines = append(lines, renderLogLine(state.lines[index], index+1, gutter, width))
 	}
 	return lines

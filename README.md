@@ -34,7 +34,7 @@ Linux/WSL runtime dependencies:
 - The command configured for the default project opener (`nvim .` by default), plus `nvim` for the
   in-project Neovim action.
 - `code` only when `actions.guiEditors` is enabled.
-- For the [issue viewer](#issue-viewer) and [pull request viewer](#pull-request-viewer): `gh` logged in to GitHub, a `tea`
+- For the [issue viewer](#issue-viewer), [CI runs](#ci-runs), and [pull request viewer](#pull-request-viewer): `gh` logged in to GitHub, a `tea`
   login for each Gitea host (op reads tea's config for the token; the `tea` binary is not run), or
   for Azure DevOps either `az login` or a personal access token in `AZURE_DEVOPS_EXT_PAT`. Opening a
   pull request in the browser uses `BROWSER`, `wslview` or Windows under WSL, or `xdg-open`; copying
@@ -143,6 +143,7 @@ Commands:
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
 | `op issues [--directory DIR]`                                                 | Browse, create, comment on, and close issues in the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `I`. See [Issue Viewer](#issue-viewer).          |
+| `op ci [--directory DIR]`                                                     | Browse recent CI runs, read job logs, and start workflows or pipelines for the checkout containing `DIR` (default: the working directory). See [CI Runs](#ci-runs). |
 | `op projects [--json \| --select]`                                            | List discovered projects and custom entries, or use `--select` to open one interactively. Bound to tmux `prefix` + `P`; see [Menu Popup](#menu-popup).                                  |
 | `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` applies to tmux openers.                                                                                        |
 | `op clone <url> [--directory NAME] [--open] [--profile NAME]`                 | Clone an HTTPS, SSH, or SCP-style Git URL. `--profile` requires `--open`.                                                                                                                   |
@@ -168,7 +169,7 @@ managed session. Search matches project names, path names, full paths, and tags.
 then opens one action menu with two groups:
 
 - Actions that run in the current terminal and leave the managed session alone: `nvim`, `cd-here`,
-  optional `vs-code`, `pull-requests`, `issues`, and configured custom commands. These come first.
+  optional `vs-code`, `pull-requests`, `issues`, `ci`, and configured custom commands. These come first.
 - Every configured project opener, default profile first, which opens the project in the managed
   session. A tmux opener attaches an outside shell, or switches an existing tmux client, directly to
   the project window; a GUI opener launches without changing tmux.
@@ -177,7 +178,7 @@ Each item is labeled with where it runs.
 
 When plain `op` is run inside a project window, it first resolves the `@op-project-id` window tag,
 then falls back to an exact project/window-name match. It opens an in-process fuzzy selector for
-`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `issues`, `choose-another-project`, and configured
+`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `issues`, `ci`, `choose-another-project`, and configured
 custom actions. Inside a Herdr workspace the same selector drops `cd-here`, `vs-code`, and the
 session openers: the workspace is already the project, and those actions would open a shell or
 leave Herdr for tmux or another application. A Herdr workspace is a single editor pane for the
@@ -185,12 +186,12 @@ same reason; it does not get the preferred-shell pane a tmux project window has.
 `esc`/`ctrl+c` cancels. The selector uses Bubble Tea/Bubbles, invokes no external `fzf`, and restores
 the terminal before starting the selected action. `choose-another-project` opens the project catalog
 and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`,
-`pull-requests`, `issues`, and custom commands run against that project instead of the current window. That second menu does not
+`pull-requests`, `issues`, `ci`, and custom commands run against that project instead of the current window. That second menu does not
 offer `choose-another-project` again. `--no-target` bypasses both targeted project actions and
 random-shell project selection, returning to the managed dashboard instead.
 
-`issues` and `pull-requests` open the project's [issue viewer](#issue-viewer) and
-[pull request viewer](#pull-request-viewer) in the current terminal. Both actions are omitted for
+`issues`, `ci`, and `pull-requests` open the project's [issue viewer](#issue-viewer),
+[CI runs](#ci-runs), and [pull request viewer](#pull-request-viewer) in the current terminal. These actions are omitted for
 known non-repositories. For a folder whose state is unknown, the viewer reports if it is not inside
 a repository.
 
@@ -258,11 +259,39 @@ managed session.
 
 Dashboard search openers are separate from actions available when plain `op` targets an already-open
 project. Dashboard `enter` and `a` choose how the project should open; the targeted selector keeps
-`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `issues`, `choose-another-project`, and custom
+`nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `issues`, `ci`, `choose-another-project`, and custom
 commands. All but `choose-another-project` act on the current project. `choose-another-project` opens the project catalog
 and then that project's action menu, without offering another project switch.
 Create, clone, and worktree forms open their result using the configured default profile. The clone
 screen stays visible until the repository is ready to open.
+
+## CI Runs
+
+Run `op ci` in a checkout or choose `ci` in a project's action menu to see up to 50 recent runs
+across branches. GitHub Actions, Gitea Actions, and Azure Pipelines use the same remote and
+credentials as the [pull request viewer](#pull-request-viewer). Azure results are filtered to the
+checkout's repository. Starting runs requires Actions write access or Azure Build (read & execute).
+
+Press `tab` or `←` to focus the workflow or pipeline sidebar. Use `↑`/`↓` or `j`/`k` and press
+`enter` to load that workflow's runs. Select **All runs** to clear the filter. On narrow terminals,
+the sidebar takes over the list while focused. Older Gitea versions without per-workflow history
+filter the latest 50 repository runs.
+
+Use `↑`/`↓` or `j`/`k` to select a run. Press `enter` to see its jobs, then `enter` for steps and
+logs. Single jobs and Azure builds open directly. In a log, `e`/`E` jumps between errors and `n`/`p`
+between steps. Press `r` to refresh the current view, `esc` to go back, or `q` to quit.
+
+Press `n` to start the highlighted or filtered workflow, even if it has no runs. From **All runs**,
+`n` opens the workflow picker. The form reads `workflow_dispatch.inputs` from the Actions workflow
+or top-level `parameters` from the Azure pipeline YAML at the selected ref. The ref defaults to the
+tracked branch, then the current branch. To change it, edit **Ref** and press `enter` to reload
+the fields. Use `refs/tags/v1.2` for a tag.
+
+Use `tab`/`shift+tab` or `↑`/`↓` to move between fields. Defaults are filled in and `*` marks
+required fields. Press `enter` on a `▾` field to open its options, move to a value, then press
+`enter` to select it or `esc` to keep the previous value. For Azure `stringList` parameters, toggle
+items with `space` and press `enter` to apply. Other structured Azure inputs accept JSON.
+Press `ctrl+s` to request the run or `esc` to cancel. The form keeps your entries on failure.
 
 ## Issue Viewer
 
