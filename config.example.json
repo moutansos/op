@@ -1,6 +1,7 @@
 {
   "repoDirectory": "~/source/repos",
   "preferredShell": "zsh",
+  "editor": "nvim",
   "tmux": {
     "session": "code",
     "dashboardWindow": "op",

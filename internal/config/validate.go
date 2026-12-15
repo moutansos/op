@@ -24,6 +24,12 @@ func Validate(config Config) error {
 	if containsControl(config.PreferredShell) {
 		return invalid("preferredShell", "must not contain control characters")
 	}
+	if strings.TrimSpace(config.Editor) == "" {
+		return invalid("editor", "must not be empty")
+	}
+	if containsControl(config.Editor) {
+		return invalid("editor", "must not contain control characters")
+	}
 	if err := validateTmuxName("tmux.session", config.Tmux.Session); err != nil {
 		return err
 	}

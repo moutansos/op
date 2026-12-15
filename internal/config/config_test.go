@@ -15,7 +15,7 @@ import (
 
 func TestDefaultsAreCanonical(t *testing.T) {
 	config := Defaults()
-	if config.RepoDirectory != "~/source/repos" || config.PreferredShell != "zsh" {
+	if config.RepoDirectory != "~/source/repos" || config.PreferredShell != "zsh" || config.Editor != "nvim" {
 		t.Fatalf("unexpected top-level defaults: %#v", config)
 	}
 	if config.Tmux.Session != "code" || config.Tmux.DashboardWindow != "op" || config.Tmux.ShellPaneRows != 20 || config.Tmux.DefaultProfile != "nvim" {
@@ -248,6 +248,16 @@ func TestLoadCanonicalExample(t *testing.T) {
 	}
 }
 
+func TestMigrateReadsEditor(t *testing.T) {
+	config, warnings, err := Migrate([]byte(`{"editor":"code --wait"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 || config.Editor != "code --wait" {
+		t.Fatalf("Migrate() editor = %q, warnings = %#v", config.Editor, warnings)
+	}
+}
+
 func TestLoadResolvesRelativePathsFromConfigDirectory(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, FileName)
@@ -285,6 +295,8 @@ func TestValidateRejectsInvalidValues(t *testing.T) {
 	}{
 		{name: "relative repo", field: "repoDirectory", edit: func(c *Config) { c.RepoDirectory = "repos" }},
 		{name: "empty shell", field: "preferredShell", edit: func(c *Config) { c.PreferredShell = "" }},
+		{name: "empty editor", field: "editor", edit: func(c *Config) { c.Editor = " " }},
+		{name: "control editor", field: "editor", edit: func(c *Config) { c.Editor = "nvim\n" }},
 		{name: "colon session", field: "tmux.session", edit: func(c *Config) { c.Tmux.Session = "bad:name" }},
 		{name: "dot session", field: "tmux.session", edit: func(c *Config) { c.Tmux.Session = "bad.name" }},
 		{name: "gotmux separator", field: "tmux.dashboardWindow", edit: func(c *Config) { c.Tmux.DashboardWindow = "bad-:-name" }},

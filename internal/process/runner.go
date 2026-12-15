@@ -294,6 +294,12 @@ func quoteForShell(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
+// SplitCommandLine parses an executable and arguments with shell-style
+// quoting, rejecting shell operators instead of interpreting them.
+func SplitCommandLine(command string) ([]string, error) {
+	return splitCommandLine(command)
+}
+
 func splitCommandLine(command string) ([]string, error) {
 	var words []string
 	var word strings.Builder

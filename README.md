@@ -151,6 +151,7 @@ Commands:
 | `op worktree <project> <branch> [--directory NAME] [--open] [--profile NAME]` | Create a new branch and sibling worktree.                                                                                                                                                   |
 | `op serve [--check]`                                                          | Start the authenticated HTTP API until interrupted. Hosts notification watching and hook ingest when `notifications` is enabled. `--check` validates the configuration without listening.  |
 | `op restart [--timeout DURATION]`                                             | Restart every running `op serve` you own so it picks up a rebuilt binary or config changes. See [Restarting op serve](#restarting-op-serve).                                                |
+| `op config`                                                                   | Open the loaded configuration file in the configured `editor` (`nvim` by default), then report whether the saved file loads. A file that does not load still opens, with `nvim`.            |
 | `op service install\|uninstall\|start\|stop\|restart\|status\|logs`              | Manage `op serve` as a systemd user service. See [systemd User Service](#systemd-user-service).                                                                                             |
 | `op notify install-claude\|install-grok\|install-codex\|install-copilot`        | Install hook plugins that forward Claude / Grok / Codex / Copilot events to `op serve`.                                                                                                     |
 | `op remote projects`                                                          | List projects from a remote server.                                                                                                                                                         |
@@ -451,6 +452,7 @@ The canonical file is JSON:
 {
   "repoDirectory": "~/source/repos",
   "preferredShell": "zsh",
+  "editor": "nvim",
   "tmux": {
     "session": "code",
     "dashboardWindow": "op",
@@ -567,6 +569,11 @@ entries; directory symlinks are not followed. `customEntries` add explicitly nam
 outside that root. A long-running process reuses its listing while `repoDirectory`'s modification
 time is unchanged, which adding, removing, or renaming a repository changes, and re-reads it at
 least once a minute; looking up a project that is not in the listing always re-reads it.
+
+`editor` is the command `op config` uses to open the configuration file, `nvim` by default. Like
+`preferredShell`, it may contain an executable plus arguments but not shell operators; the
+configuration path is appended as the last argument. GUI editors need a flag that waits for the
+file to close, such as `code --wait`, so `op config` can check the saved file.
 
 `preferredShell` may contain an executable plus arguments but not shell operators.
 On WSL, `pwsh.exe` and `powershell.exe` are launched through Windows interop and use

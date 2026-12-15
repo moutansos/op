@@ -77,8 +77,13 @@ type Options struct {
 	Reexec         func() error
 	ServeProcesses ServeProcesses
 	RunCommand     func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error
-	SystemdBooted  func() bool
-	Version        Version
+	// RunEditor runs an editor attached to the terminal for op config.
+	RunEditor func(ctx context.Context, name string, args []string) error
+	// LocateConfig finds the configuration file op config opens when the
+	// file exists but does not load.
+	LocateConfig  func(explicit string) (string, error)
+	SystemdBooted func() bool
+	Version       Version
 }
 
 type runner struct {
@@ -117,11 +122,16 @@ func Run(ctx context.Context, args []string, options Options) int {
 		writeVersion(options.Stdout, options.Version)
 		return 0
 	}
-	if command == "restart" {
-		// Restart acts on running servers, which may use other configs, so a
-		// missing or broken local config must not block it.
+	if command == "restart" || command == "config" {
+		// Restart acts on running servers, which may use other configs, and
+		// config must open a broken file to fix it, so neither requires a
+		// loadable local config.
 		r := &runner{options: options, config: config.Defaults(), globals: global}
-		err = r.runRestart(ctx, remaining[1:])
+		if command == "config" {
+			err = r.runConfig(ctx, remaining[1:])
+		} else {
+			err = r.runRestart(ctx, remaining[1:])
+		}
 		if errors.Is(err, errHelp) {
 			return 0
 		}
@@ -252,6 +262,21 @@ func withDefaults(options Options) Options {
 	}
 	if options.RunCommand == nil {
 		options.RunCommand = runCommand
+	}
+	if options.RunEditor == nil {
+		stdin, stdout, stderr := options.Stdin, options.Stdout, options.Stderr
+		options.RunEditor = func(ctx context.Context, name string, args []string) error {
+			command := exec.CommandContext(ctx, name, args...)
+			command.Stdin = stdin
+			command.Stdout = stdout
+			command.Stderr = stderr
+			return command.Run()
+		}
+	}
+	if options.LocateConfig == nil {
+		options.LocateConfig = func(explicit string) (string, error) {
+			return config.Locate(config.LocateOptions{ExplicitPath: explicit})
+		}
 	}
 	if options.SystemdBooted == nil {
 		options.SystemdBooted = systemd.Booted
@@ -420,6 +445,7 @@ Commands:
   ci [--directory DIR]              Browse CI runs and start workflows or pipelines
   serve                             Run the authenticated remote API
   restart [--timeout DURATION]      Restart running op serve processes in place
+  config                            Open the configuration file in the editor
   service install|uninstall|start|stop|restart|status|logs
                                     Manage op serve as a systemd user service
   notify install-claude|install-grok|install-codex|install-copilot

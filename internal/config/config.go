@@ -11,6 +11,8 @@ import (
 
 const FileName = "config.json"
 
+const DefaultEditor = "nvim"
+
 // AgentDefinitions converts the configured agent profiles into detector
 // definitions, falling back to op's built-in profiles when none are configured.
 func (c Config) AgentDefinitions() []agents.Definition {
@@ -33,6 +35,7 @@ func (c Config) AgentDefinitions() []agents.Definition {
 type Config struct {
 	RepoDirectory  string              `json:"repoDirectory"`
 	PreferredShell string              `json:"preferredShell"`
+	Editor         string              `json:"editor"`
 	Tmux           TmuxConfig          `json:"tmux"`
 	Stats          StatsConfig         `json:"stats"`
 	Agents         AgentsConfig        `json:"agents"`
@@ -251,6 +254,7 @@ func Defaults() Config {
 	return Config{
 		RepoDirectory:  "~/source/repos",
 		PreferredShell: "zsh",
+		Editor:         DefaultEditor,
 		Tmux: TmuxConfig{
 			Session:         "code",
 			DashboardWindow: "op",

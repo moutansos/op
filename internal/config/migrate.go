@@ -11,6 +11,7 @@ import (
 type rawConfig struct {
 	RepoDirectory  *string                 `json:"repoDirectory"`
 	PreferredShell *string                 `json:"preferredShell"`
+	Editor         *string                 `json:"editor"`
 	Tmux           *rawTmuxConfig          `json:"tmux"`
 	Stats          *rawStatsConfig         `json:"stats"`
 	Agents         *rawAgentsConfig        `json:"agents"`
@@ -130,6 +131,9 @@ func Migrate(data []byte) (Config, []Warning, error) {
 			message += "; canonical value takes precedence"
 		}
 		warnings = append(warnings, Warning{Code: WarningDeprecatedField, Path: "preferedShell", Message: message})
+	}
+	if raw.Editor != nil {
+		config.Editor = *raw.Editor
 	}
 	if raw.WSLRepoDirectory != nil {
 		warnings = append(warnings, Warning{
@@ -359,7 +363,7 @@ func applyRuns(target *RunsConfig, raw *rawRunsConfig) {
 
 func unknownFieldWarnings(root map[string]json.RawMessage) []Warning {
 	var warnings []Warning
-	collectUnknown(root, "", set("repoDirectory", "preferredShell", "tmux", "stats", "agents", "notifications", "server", "actions", "runs", "projectOpeners", "customEntries", "customCommands", "preferedShell", "wslRepoDirectory", "isServer"), &warnings)
+	collectUnknown(root, "", set("repoDirectory", "preferredShell", "editor", "tmux", "stats", "agents", "notifications", "server", "actions", "runs", "projectOpeners", "customEntries", "customCommands", "preferedShell", "wslRepoDirectory", "isServer"), &warnings)
 	collectObjectUnknown(root["tmux"], "tmux", set("session", "dashboardWindow", "socket", "shellPaneRows", "defaultProfile"), &warnings)
 	collectObjectUnknown(root["stats"], "stats", set("refreshInterval", "tmuxRefreshInterval", "gitRefreshInterval"), &warnings)
 	collectObjectUnknown(root["agents"], "agents", set("enabled", "quietAfter", "idleAfter", "scanLines", "definitions"), &warnings)
