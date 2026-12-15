@@ -346,8 +346,8 @@ three tabs:
   after each refresh that changes nothing, up to two minutes. A push to the pull request reloads its
   checks and diff.
 - **Diff**: the changes with old and new line numbers, added and removed lines tinted, and the
-  current file's header kept at the top. Terminals 100 or more columns wide show a file list beside
-  the diff.
+  current file's header kept at the top. For multi-file changes, terminals 100 or more columns wide
+  show a directory tree beside the diff. It highlights the current file as you scroll or jump between files.
 
 The pull requests come from gh's resolved base remote (set by `gh repo set-default`), else the
 current branch's remote, else `origin`, else the first remote. GitHub, GHE.com, and any host that

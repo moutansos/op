@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -100,21 +101,36 @@ func truncateLeft(value string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	runes := []rune(value)
-	if len(runes) <= width {
+	excess := ansi.StringWidth(value) - width
+	if excess <= 0 {
 		return value
 	}
 	if width == 1 {
 		return "…"
 	}
-	return "…" + string(runes[len(runes)-width+1:])
+	suffix := ansi.TruncateLeft(value, excess+1, "")
+	// A double-width character can straddle the cut.
+	if ansi.StringWidth(suffix) >= width {
+		suffix = ansi.TruncateLeft(value, excess+2, "")
+	}
+	return "…" + suffix
 }
 
 func expandTabs(value string) string {
 	return strings.ReplaceAll(value, "\t", "    ")
 }
 
-// renderDiff draws the diff tab: a file list beside the diff on wide
+// Git-quoted paths can decode to tabs, newlines or other terminal controls.
+// Show their escapes so a name always occupies a single, measurable row.
+func diffPathLabel(path string) string {
+	if strings.IndexFunc(path, unicode.IsControl) < 0 {
+		return path
+	}
+	quoted := strconv.Quote(path)
+	return quoted[1 : len(quoted)-1]
+}
+
+// renderDiff draws the diff tab: a file tree beside the diff on wide
 // terminals, or the diff alone.
 func (m pullRequestModel) renderDiff(state *prDiff, width, height int) []string {
 	if len(state.files) == 0 {
@@ -123,7 +139,7 @@ func (m pullRequestModel) renderDiff(state *prDiff, width, height int) []string 
 	current := currentDiffFile(state.starts, m.scroll)
 	sidebarWidth := 0
 	if width >= 100 && len(state.files) > 1 {
-		sidebarWidth = min(44, width/3)
+		sidebarWidth = min(maxDiffSidebarWidth, width/3)
 	}
 	mainWidth := width
 	if sidebarWidth > 0 {
@@ -144,33 +160,11 @@ func (m pullRequestModel) renderDiff(state *prDiff, width, height int) []string 
 	if sidebarWidth == 0 {
 		return main
 	}
-	sidebar := renderDiffSidebar(state.files, current, sidebarWidth, height)
+	sidebar := renderDiffSidebar(state, current, sidebarWidth, height)
 	separator := dimStyle.Render("│")
 	lines := make([]string, height)
 	for index := range lines {
 		lines[index] = sidebar[index] + separator + main[index]
-	}
-	return lines
-}
-
-func renderDiffSidebar(files []pullrequest.DiffFile, current, width, height int) []string {
-	lines := []string{pad(titleStyle.Render(fmt.Sprintf(" Files (%d)", len(files))), width)}
-	visible := max(1, height-1)
-	offset := max(0, min(current-visible/2, len(files)-visible))
-	for index := offset; index < min(len(files), offset+visible); index++ {
-		file := files[index]
-		counts := diffCounts(file.Additions, file.Deletions)
-		available := max(1, width-4-lipgloss.Width(counts))
-		row := " " + diffStatusLetter(file.Status) + " " + truncateLeft(file.Path, available)
-		gap := max(1, width-lipgloss.Width(row)-lipgloss.Width(counts))
-		row += strings.Repeat(" ", gap) + counts
-		if index == current {
-			row = selectorSelectedStyle.Copy().Width(width).Render(ansi.Strip(row))
-		}
-		lines = append(lines, lipgloss.NewStyle().Width(width).MaxWidth(width).Render(row))
-	}
-	for len(lines) < height {
-		lines = append(lines, strings.Repeat(" ", width))
 	}
 	return lines
 }
@@ -181,9 +175,9 @@ func renderDiffRow(state *prDiff, row diffRow, width int) string {
 	case diffRowGap:
 		return ""
 	case diffRowFile:
-		name := file.Path
+		name := diffPathLabel(file.Path)
 		if file.Status == pullrequest.DiffRenamed {
-			name = file.OldPath + " → " + file.Path
+			name = diffPathLabel(file.OldPath) + " → " + name
 		}
 		base := diffFileHeaderStyle
 		header := base.Render(" ") + diffStatusLetterOn(file.Status, base) + base.Render("  "+name+"  ") + diffCountsOn(file.Additions, file.Deletions, base)
