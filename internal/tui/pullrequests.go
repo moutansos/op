@@ -77,6 +77,7 @@ type prChecks struct {
 type prDiff struct {
 	head    string
 	files   []pullrequest.DiffFile
+	tree    diffTree
 	rows    []diffRow
 	starts  []int
 	err     error
@@ -417,6 +418,7 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		state.loading, state.loaded, state.err = false, true, msg.err
 		if msg.err == nil {
 			state.files = msg.files
+			state.tree = buildDiffTree(msg.files)
 			state.rows, state.starts = buildDiffRows(msg.files)
 		}
 		m.clampScroll()
