@@ -215,6 +215,10 @@ func TestCILiveReadsStopWhenLeavingTheScreen(t *testing.T) {
 	if _, read := m.Update(ciLiveTick{live: stale}); read != nil || s.jobReads != reads || m.screen != ciJobs {
 		t.Fatal("a live read continued after leaving the log")
 	}
+	// A read that was in flight when the log closed is dropped too.
+	if _, next := m.Update(ciLiveRead{live: stale, err: errors.New("late")}); next != nil || m.err != nil || m.screen != ciJobs {
+		t.Fatal("a stale live read was applied")
+	}
 	// The running jobs are followed again.
 	runReads := s.runReads
 	fire()
@@ -238,6 +242,49 @@ func TestCIRunWithoutJobsOpensItsOnlyJobOnceItAppears(t *testing.T) {
 	fire()
 	if m.screen != ciLog || s.readJob != 9 || !strings.Contains(plain(m), "starting") {
 		t.Fatalf("did not open the new job:\n%s", plain(m))
+	}
+	// More jobs may have appeared since, so esc shows the jobs list.
+	s.jobs = append(s.jobs, pullrequest.Check{JobID: 10, Name: "test", State: pullrequest.CheckPending})
+	press(t, m, "esc")
+	if m.screen != ciJobs || len(m.jobs) != 2 {
+		t.Fatalf("esc after a job opened on its own:\n%s", plain(m))
+	}
+}
+
+func TestCILiveReadsPauseAndFinishedJobsWaitForTheirLog(t *testing.T) {
+	pending := pullrequest.CheckPending
+	s := &fakeCI{
+		runs: []pullrequest.CIRun{{ID: 3, Number: "3", State: pending}},
+		jobs: []pullrequest.Check{{JobID: 4, Name: "build", State: pending}},
+		job:  &pullrequest.Job{State: pending, LogError: "not started"},
+	}
+	m, waits, fire := liveCIModel(t, s)
+	drain(t, m, m.Init())
+	press(t, m, "enter")
+	for len(*waits) < 100 && m.following() {
+		fire()
+	}
+	if s.jobReads != maxIdleLiveReads+1 || !strings.Contains(plain(m), "paused") {
+		t.Fatalf("reads = %d\n%s", s.jobReads, plain(m))
+	}
+	press(t, m, "r")
+	if !m.following() {
+		t.Fatal("r did not resume live reads")
+	}
+
+	// The job finishes before its log is served: keep reading a little.
+	s.job = &pullrequest.Job{State: pullrequest.CheckPass, LogError: "HTTP 404: Not Found"}
+	reads := s.jobReads
+	for len(*waits) < 200 && m.following() {
+		fire()
+	}
+	if s.jobReads-reads != maxLateLogReads+1 {
+		t.Fatalf("finished job read %d times", s.jobReads-reads)
+	}
+	s.job = &pullrequest.Job{State: pullrequest.CheckPass, Log: "built\n"}
+	press(t, m, "r")
+	if !strings.Contains(plain(m), "built") {
+		t.Fatalf("late log:\n%s", plain(m))
 	}
 }
 

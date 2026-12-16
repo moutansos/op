@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -671,8 +672,61 @@ func TestPullRequestViewerStreamsWaitingJobLog(t *testing.T) {
 	if tick(liveLogRefresh) != 1 {
 		t.Fatal("a changed log did not reset the backoff")
 	}
-	if wait := liveLogWait(maxLiveLogBackoff, false); wait != maxLiveLogBackoff {
-		t.Fatalf("backoff grew to %s", wait)
+
+	// A job that finishes before its log is served is read a few more times.
+	service.job = pullrequest.Job{State: pullrequest.CheckPass, LogError: "The log is not available yet: HTTP 404: Not Found"}
+	reads := 0
+	for range 20 {
+		reads += tick(maxLiveLogBackoff)
+	}
+	if reads != maxLateLogReads+1 {
+		t.Fatalf("finished job without a log was read %d times", reads)
+	}
+	service.job.Log, service.job.LogError = "done\n", ""
+	model = press(t, model, "r")
+	if !strings.Contains(plain(model), "done") {
+		t.Fatalf("r did not read the late log:\n%s", plain(model))
+	}
+}
+
+func TestLiveFollowPacesReads(t *testing.T) {
+	var f liveFollow
+	waits := []time.Duration{f.record(liveProgressed, liveLogRefresh)}
+	for range 5 {
+		waits = append(waits, f.record(liveSame, liveLogRefresh))
+	}
+	waits = append(waits, f.record(liveGrew, liveLogRefresh), f.record(liveProgressed, azureLiveLogRefresh))
+	want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second, 15 * time.Second, 15 * time.Second, 15 * time.Second, 6 * time.Second}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("waits = %v, want %v", waits, want)
+	}
+
+	running := pullrequest.Job{State: pullrequest.CheckPending}
+	f.recordJob(pullrequest.Job{}, running, liveLogRefresh)
+	for range maxIdleLiveReads - 1 {
+		f.recordJob(running, running, liveLogRefresh)
+	}
+	if !f.follows(running) {
+		t.Fatal("stopped following before the idle limit")
+	}
+	f.recordJob(running, running, liveLogRefresh)
+	if f.follows(running) {
+		t.Fatal("kept following a job that never changes")
+	}
+
+	// A finished job without a log is only followed if it was seen running.
+	late := pullrequest.Job{State: pullrequest.CheckPass, LogError: "not yet"}
+	if (liveFollow{}).follows(late) || !(liveFollow{ran: true}).follows(late) || (liveFollow{ran: true}).follows(pullrequest.Job{State: pullrequest.CheckPass, Log: "x"}) {
+		t.Fatal("wrong follow decision for a finished job")
+	}
+
+	// The same instant in a zone decoded twice is no change.
+	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.FixedZone("", 5*3600+1800))
+	again := at.In(time.FixedZone("", 5*3600+1800))
+	shown := pullrequest.Job{Steps: []pullrequest.Step{{Name: "build", StartedAt: at}}}
+	read := pullrequest.Job{Steps: []pullrequest.Step{{Name: "build", StartedAt: again}}}
+	if at == again || compareJobs(shown, read) != liveSame || !sameCheck(pullrequest.Check{StartedAt: at}, pullrequest.Check{StartedAt: again}) {
+		t.Fatal("equal instants compared as changed")
 	}
 }
 

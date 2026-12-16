@@ -282,13 +282,17 @@ Use `↑`/`↓` or `j`/`k` to select a run. Press `enter` to see its jobs, then 
 logs. Single jobs and Azure builds open directly. In a log, `e`/`E` jumps between errors and `n`/`p`
 between steps. Press `r` to refresh the current view, `esc` to go back, or `q` to quit.
 
-Running runs are live. Their jobs list and an open running job refresh on their own, starting
-every 2 seconds and waiting twice as long after each refresh that changes nothing, up to 15
-seconds. A job that has not started yet shows that it is waiting, and its log appears as soon as the
-forge serves it. While the log grows, a log scrolled to its end follows it. Gitea serves a running
-job's log as it grows, while GitHub serves a job's log only after the job finishes. A queued run with no jobs
-yet opens its job once it appears, if it has only one. A job that fails while you watch jumps to its
-first error.
+The jobs list of a running run and an open running job refresh on their own (the runs list does
+not; press `r`). They are read every 2 seconds (6 on Azure DevOps, which sends every job log of a
+build each time), waiting twice as long after each read that changes nothing, up to 15 seconds; a
+growing log keeps the pace. After about ten minutes without a change, live reads pause until you
+press `r`. A job that has not started yet shows that it is waiting, and its log appears as soon as
+the forge serves it. A log scrolled to its end follows it as it grows. Gitea serves a running job's
+log as it grows, GitHub serves a job's log only after the job finishes, and Azure DevOps serves
+each job's log once that job finishes. A job that finishes before its log is served is read a few
+more times. A queued run with no jobs yet opens its job once it appears, if it has only one, and
+`esc` then shows the jobs list. A job that fails while you watch jumps to its first error, and `r`
+keeps a log's scroll position unless it is at the end.
 
 Press `n` to start the highlighted or filtered workflow, even if it has no runs. From **All runs**,
 `n` opens the workflow picker. The form reads `workflow_dispatch.inputs` from the Actions workflow
@@ -356,8 +360,8 @@ three tabs:
   an Actions job on the repository's own host show a `↗` and their link instead. While any check is
   still running, checks refresh after 10 seconds, waiting twice as long after each refresh that
   changes nothing, up to two minutes. An open running job's log is live, the same way as in
-  [CI runs](#ci-runs). It refreshes after 2 seconds and backs off to at most 15 seconds, and a job
-  that has not started yet shows its log as soon as it is available. A push to the pull request
+  [CI runs](#ci-runs). It refreshes after 2 seconds (6 on Azure DevOps) and backs off to at most 15
+  seconds, and a job that has not started yet shows its log as soon as it is available. A push to the pull request
   reloads its checks and diff.
 - **Diff**: the changes with old and new line numbers, added and removed lines tinted, and the
   current file's header kept at the top. For multi-file changes, terminals 100 or more columns wide
