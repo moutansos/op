@@ -257,6 +257,8 @@ type HostStats struct {
 	CPUPercent    float64    `json:"cpuPercent"`
 	MemoryUsed    uint64     `json:"memoryUsed"`
 	MemoryTotal   uint64     `json:"memoryTotal"`
+	DiskUsed      uint64     `json:"diskUsed"`
+	DiskTotal     uint64     `json:"diskTotal"`
 	LoadAverage   [3]float64 `json:"loadAverage"`
 	UptimeSeconds uint64     `json:"uptimeSeconds"`
 }

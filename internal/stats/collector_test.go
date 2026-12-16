@@ -313,11 +313,13 @@ func TestCollectorToleratesProcessEnumerationFailure(t *testing.T) {
 func TestCollectorCopiesHostValuesAndToleratesUnsupportedMetrics(t *testing.T) {
 	capturedAt := time.Unix(1_700_000_000, 123)
 	host := fakeHostMetrics{
-		cpu:    37.5,
-		used:   4 << 30,
-		total:  16 << 30,
-		load:   [3]float64{1.25, 0.75, 0.5},
-		uptime: 9876,
+		cpu:       37.5,
+		used:      4 << 30,
+		total:     16 << 30,
+		diskUsed:  300 << 30,
+		diskTotal: 2 << 40,
+		load:      [3]float64{1.25, 0.75, 0.5},
+		uptime:    9876,
 	}
 	collector := newCollector(host, fakeProcessFactory{}, func() time.Time { return capturedAt }, 10)
 
@@ -332,6 +334,8 @@ func TestCollectorCopiesHostValuesAndToleratesUnsupportedMetrics(t *testing.T) {
 		CPUPercent:    37.5,
 		MemoryUsed:    4 << 30,
 		MemoryTotal:   16 << 30,
+		DiskUsed:      300 << 30,
+		DiskTotal:     2 << 40,
 		LoadAverage:   [3]float64{1.25, 0.75, 0.5},
 		UptimeSeconds: 9876,
 	}
@@ -340,6 +344,14 @@ func TestCollectorCopiesHostValuesAndToleratesUnsupportedMetrics(t *testing.T) {
 	}
 
 	unsupported := errors.New("not supported")
+	host.diskErr = unsupported
+	collector = newCollector(host, fakeProcessFactory{}, time.Now, 10)
+	snapshot, err = collector.Collect(context.Background(), domain.TmuxSnapshot{})
+	want.DiskUsed, want.DiskTotal = 0, 0
+	if err != nil || snapshot.Host != want {
+		t.Fatalf("Host with unavailable disk = %#v, err = %v", snapshot.Host, err)
+	}
+
 	collector = newCollector(fakeHostMetrics{
 		cpu:       math.NaN(),
 		memoryErr: unsupported,
@@ -433,10 +445,13 @@ type fakeHostMetrics struct {
 	cpu       float64
 	used      uint64
 	total     uint64
+	diskUsed  uint64
+	diskTotal uint64
 	load      [3]float64
 	uptime    uint64
 	cpuErr    error
 	memoryErr error
+	diskErr   error
 	loadErr   error
 	uptimeErr error
 }
@@ -447,6 +462,10 @@ func (h fakeHostMetrics) CPUPercent(context.Context) (float64, error) {
 
 func (h fakeHostMetrics) VirtualMemory(context.Context) (uint64, uint64, error) {
 	return h.used, h.total, h.memoryErr
+}
+
+func (h fakeHostMetrics) RootDiskUsage(context.Context) (uint64, uint64, error) {
+	return h.diskUsed, h.diskTotal, h.diskErr
 }
 
 func (h fakeHostMetrics) LoadAverage(context.Context) ([3]float64, error) {

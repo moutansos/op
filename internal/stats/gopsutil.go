@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
@@ -29,6 +30,14 @@ func (gopsutilHost) VirtualMemory(ctx context.Context) (uint64, uint64, error) {
 		return 0, 0, err
 	}
 	return memory.Used, memory.Total, nil
+}
+
+func (gopsutilHost) RootDiskUsage(ctx context.Context) (uint64, uint64, error) {
+	usage, err := disk.UsageWithContext(ctx, "/")
+	if err != nil {
+		return 0, 0, err
+	}
+	return usage.Used, usage.Total, nil
 }
 
 func (gopsutilHost) LoadAverage(ctx context.Context) ([3]float64, error) {
