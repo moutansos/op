@@ -623,6 +623,12 @@ func renderJobLines(state *prJob, scroll, width, height int) []string {
 		return []string{"", dimStyle.Render("  Loading job…")}
 	case state.err != nil && len(state.lines) == 0:
 		return []string{"", errorStyle.Render("  " + state.err.Error())}
+	case len(state.lines) == 0 && state.job.State == pullrequest.CheckPending:
+		lines := []string{"", dimStyle.Render("  Waiting for the log; it appears here as soon as it is available.")}
+		if state.job.LogError != "" {
+			lines = append(lines, dimStyle.Render("  "+state.job.LogError))
+		}
+		return lines
 	case len(state.lines) == 0 && state.job.LogError != "":
 		return []string{"", dimStyle.Render("  " + state.job.LogError)}
 	case len(state.lines) == 0:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,27 @@ const (
 	maxChecksBackoff     = 2 * time.Minute
 )
 
+// liveLogRefresh re-reads an open running job, so its log streams in while
+// it runs and appears as soon as a waiting job starts. Each read that
+// changes nothing doubles the wait, up to maxLiveLogBackoff.
+const (
+	liveLogRefresh    = 2 * time.Second
+	maxLiveLogBackoff = 15 * time.Second
+)
+
+// liveLogWait is the wait before the next read of a running job.
+func liveLogWait(previous time.Duration, changed bool) time.Duration {
+	if changed || previous <= 0 {
+		return liveLogRefresh
+	}
+	return min(2*previous, maxLiveLogBackoff)
+}
+
+// jobChanged reports whether a re-read job differs from the one shown.
+func jobChanged(shown, read pullrequest.Job) bool {
+	return shown.State != read.State || shown.Log != read.Log || shown.LogError != read.LogError || !slices.Equal(shown.Steps, read.Steps)
+}
+
 // prChecks and prDiff belong to the head commit they were loaded for; a
 // push to the pull request makes them stale.
 type prChecks struct {
@@ -86,13 +108,15 @@ type prDiff struct {
 }
 
 type prJob struct {
-	job     pullrequest.Job
-	lines   []logLine
-	errors  []int
-	groups  []int
-	err     error
-	loading bool
-	loaded  bool
+	job         pullrequest.Job
+	lines       []logLine
+	errors      []int
+	groups      []int
+	err         error
+	loading     bool
+	loaded      bool
+	backoff     time.Duration
+	nextRefresh time.Time
 }
 
 type pullRequestsLoadedMsg struct {
@@ -158,7 +182,8 @@ type pullRequestModel struct {
 	err         error
 	width       int
 	height      int
-	// refreshInterval paces re-reading running checks; 0 disables it.
+	// refreshInterval paces re-reading running checks; 0 disables it and
+	// the live refresh of a running job.
 	refreshInterval time.Duration
 	now             func() time.Time
 	openURL         func(string) error
@@ -257,7 +282,9 @@ func (m pullRequestModel) checksTickCmd() tea.Cmd {
 	if m.refreshInterval <= 0 {
 		return nil
 	}
-	return tea.Tick(m.refreshInterval, func(time.Time) tea.Msg { return prChecksTickMsg{} })
+	// Ticks come often enough for a running job's log; checks keep their
+	// own pace through nextRefresh.
+	return tea.Tick(min(m.refreshInterval, liveLogRefresh), func(time.Time) tea.Msg { return prChecksTickMsg{} })
 }
 
 func (m pullRequestModel) mergeCmd(pull pullrequest.PullRequest, action pullRequestAction) tea.Cmd {
@@ -431,6 +458,9 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		viewing := m.screen == prJobScreen && m.jobCheck.JobKey() == msg.id
 		atEnd := viewing && m.scroll >= len(state.lines)-m.bodyHeight()
 		wasRunning := state.job.State == pullrequest.CheckPending
+		changed := !refresh || (msg.err == nil && jobChanged(state.job, msg.job))
+		state.backoff = liveLogWait(state.backoff, changed)
+		state.nextRefresh = m.now().Add(state.backoff)
 		state.loading, state.loaded, state.err = false, true, msg.err
 		if msg.err == nil {
 			state.job = msg.job
@@ -467,7 +497,7 @@ func (m pullRequestModel) refreshRunningCmd() tea.Cmd {
 		cmds = append(cmds, m.loadChecksCmd(true))
 	}
 	if m.screen == prJobScreen {
-		if state := m.jobs[m.jobCheck.JobKey()]; state != nil && state.loaded && state.job.State == pullrequest.CheckPending {
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil && state.loaded && state.job.State == pullrequest.CheckPending && !m.now().Before(state.nextRefresh) {
 			cmds = append(cmds, m.loadJobCmd(true))
 		}
 	}

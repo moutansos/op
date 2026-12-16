@@ -86,7 +86,7 @@ func drain(t *testing.T, model tea.Model, cmd tea.Cmd) tea.Model {
 		return model
 	}
 	switch msg := cmd().(type) {
-	case nil, prChecksTickMsg:
+	case nil, prChecksTickMsg, ciLiveTick:
 		return model
 	case tea.BatchMsg:
 		for _, inner := range msg {
@@ -635,6 +635,44 @@ func TestPullRequestViewerLateChecksForAnotherPullRequestKeepCursor(t *testing.T
 	viewer = model.(pullRequestModel)
 	if got := viewer.checks[9].checks[viewer.checkCursor].Name; got != "Race tests" {
 		t.Fatalf("cursor moved to %q", got)
+	}
+}
+
+func TestPullRequestViewerStreamsWaitingJobLog(t *testing.T) {
+	service := &fakePullRequests{
+		snapshots: []pullrequest.Snapshot{samplePullRequests(1)},
+		checks:    sampleChecks(),
+		job:       pullrequest.Job{State: pullrequest.CheckPending, LogError: "The log is not available yet: HTTP 404: job not started"},
+	}
+	clock := time.Unix(1000, 0)
+	viewer := loadedPullRequestModel(t, service).(pullRequestModel)
+	viewer.now = func() time.Time { return clock }
+	model := press(t, viewer, "2", "enter")
+	if view := plain(model); !strings.Contains(view, "Waiting for the log") || !strings.Contains(view, "job not started") {
+		t.Fatalf("waiting job view:\n%s", view)
+	}
+	tick := func(elapsed time.Duration) int {
+		clock = clock.Add(elapsed)
+		loads := len(service.jobLoads)
+		model = drain(t, model, model.(pullRequestModel).refreshRunningCmd())
+		return len(service.jobLoads) - loads
+	}
+	if tick(time.Second) != 0 || tick(time.Second) != 1 {
+		t.Fatal("waiting job was not re-read after the live refresh interval")
+	}
+	// Nothing changed, so the next read waits twice as long.
+	if tick(2*time.Second) != 0 || tick(2*time.Second) != 1 {
+		t.Fatal("unchanged job did not back off")
+	}
+	service.job = pullrequest.Job{State: pullrequest.CheckPending, Log: "go test ./...\n"}
+	if tick(4*time.Second) != 0 || tick(4*time.Second) != 1 || !strings.Contains(plain(model), "go test ./...") {
+		t.Fatalf("started job's log did not appear:\n%s", plain(model))
+	}
+	if tick(liveLogRefresh) != 1 {
+		t.Fatal("a changed log did not reset the backoff")
+	}
+	if wait := liveLogWait(maxLiveLogBackoff, false); wait != maxLiveLogBackoff {
+		t.Fatalf("backoff grew to %s", wait)
 	}
 }
 
