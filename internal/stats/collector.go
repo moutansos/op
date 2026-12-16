@@ -19,6 +19,7 @@ var errProcessGone = errors.New("process no longer exists")
 type hostMetrics interface {
 	CPUPercent(context.Context) (float64, error)
 	VirtualMemory(context.Context) (used, total uint64, err error)
+	RootDiskUsage(context.Context) (used, total uint64, err error)
 	LoadAverage(context.Context) ([3]float64, error)
 	Uptime(context.Context) (uint64, error)
 }
@@ -253,6 +254,14 @@ func (c *Collector) collectHost(ctx context.Context) (domain.HostStats, error) {
 	if used, total, err := c.host.VirtualMemory(ctx); err == nil {
 		stats.MemoryUsed = used
 		stats.MemoryTotal = total
+	}
+	if err := ctx.Err(); err != nil {
+		return domain.HostStats{}, err
+	}
+
+	if used, total, err := c.host.RootDiskUsage(ctx); err == nil {
+		stats.DiskUsed = used
+		stats.DiskTotal = total
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.HostStats{}, err

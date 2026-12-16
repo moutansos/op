@@ -979,6 +979,10 @@ conflicts.
 | `POST` | `/v1/codex/hook`              | Ingest a Codex hook payload.                |
 | `POST` | `/v1/copilot-cli/hook`        | Ingest a Copilot CLI hook payload.          |
 
+`GET /v1/stats` reports used and total bytes on the root filesystem (`/`) as
+`host.diskUsed` and `host.diskTotal`. A zero total means disk usage is unavailable.
+Under WSL this measures the Linux filesystem inside the distribution.
+
 Runtime API documentation:
 
 - OpenAPI JSON: `http://127.0.0.1:8787/openapi.json` or `/v1/openapi.json`.
