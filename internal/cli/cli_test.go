@@ -927,7 +927,8 @@ func TestPullRequestsUsePaneOrProjectWhenWorkingDirectoryIsNotARepository(t *tes
 	}{
 		{name: "pane path", pane: "/repos/muxplane", project: "/repos/project", want: "/repos/muxplane"},
 		{name: "project when the pane is not a repository", pane: "/tmp/scratch", project: "/repos/project", want: "/repos/project"},
-		{name: "working directory wins when it is a repository", pane: "/repos/muxplane", project: "/repos/other", want: "/repos/alpha/src", cwdRepo: true},
+		{name: "pane wins over a repository working directory", pane: "/repos/muxplane", project: "/repos/other", want: "/repos/muxplane", cwdRepo: true},
+		{name: "working directory when the pane is not a repository", pane: "/tmp/scratch", project: "/repos/project", want: "/repos/alpha/src", cwdRepo: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := newTestRuntime()

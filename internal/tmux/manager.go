@@ -1200,7 +1200,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		return popupBinding{
 			table: "prefix", key: key,
 			command:  []string{"run-shell", "-C", shell},
-			contains: append([]string{"run-shell -C", PanePathEnv, ProjectPathEnv}, listKeysFragments(command)...),
+			contains: append([]string{"run-shell -C", PanePathEnv, "s|", ProjectPathEnv}, listKeysFragments(command)...),
 		}
 	}
 	bindings := []popupBinding{
@@ -1235,10 +1235,15 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 // display-popup does not expand -e, and when it cannot enter -d it starts the
 // process in $HOME, so the pane and project paths are passed either way.
 func checkoutPopupCommand(command string) string {
+	// Quote for tmux's lexer, not the shell. #{q:} backslash-escapes, and
+	// run-shell -C then treats '}' as syntax and a newline as a new command.
+	// s|'|'\\''| rewrites an embedded quote as the '\'' sequence inside the
+	// surrounding single quotes.
+	quote := "#{s|'|'\\\\''|:"
 	return "display-popup -EE -d '##{pane_current_path}' " +
 		"-e 'TMUX_PANE=#{pane_id}' " +
-		"-e " + PanePathEnv + "=#{q:pane_current_path} " +
-		"-e " + ProjectPathEnv + "=#{q:@op-project-path} " +
+		"-e " + PanePathEnv + "='" + quote + "pane_current_path}' " +
+		"-e " + ProjectPathEnv + "='" + quote + "@op-project-path}' " +
 		"-w 80% -h 80% " +
 		quoteTmuxArgument(strings.ReplaceAll(command, "#", "##"))
 }

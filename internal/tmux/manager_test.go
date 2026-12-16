@@ -1650,7 +1650,7 @@ func TestEnsurePopupBindingsReplacesLegacyPrefixPAndMovesPullRequestsToR(t *test
 	if got := client.bindings["prefix:P"]; !strings.Contains(got, `run-shell -C display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e 'OP_TMUX_POPUP_CLIENT_PID=#{client_pid}' -w 80% -h 80% '/opt/op projects --select'`) {
 		t.Fatalf("P binding = %q", got)
 	}
-	if got := client.bindings["prefix:R"]; !strings.Contains(got, "run-shell -C display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e OP_PANE_PATH=#{q:pane_current_path} -e OP_PROJECT_PATH=#{q:@op-project-path} -w 80% -h 80% '/opt/op pr'") {
+	if got := client.bindings["prefix:R"]; !strings.Contains(got, "run-shell -C display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e OP_PANE_PATH='#{s|'|'\\\\''|:pane_current_path}' -e OP_PROJECT_PATH='#{s|'|'\\\\''|:@op-project-path}' -w 80% -h 80% '/opt/op pr'") {
 		t.Fatalf("R binding = %q", got)
 	}
 	if got := client.bindings["prefix:p"]; got != "" {
@@ -1665,7 +1665,7 @@ func TestEnsurePopupBindingsOpensIssuesInFocusedDirectory(t *testing.T) {
 	if err := manager.ensurePopupBindings(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	want := "bind-key -T prefix I run-shell -C display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e OP_PANE_PATH=#{q:pane_current_path} -e OP_PROJECT_PATH=#{q:@op-project-path} -w 80% -h 80% '/opt/op --config /c.json issues'"
+	want := "bind-key -T prefix I run-shell -C display-popup -EE -d '##{pane_current_path}' -e 'TMUX_PANE=#{pane_id}' -e OP_PANE_PATH='#{s|'|'\\\\''|:pane_current_path}' -e OP_PROJECT_PATH='#{s|'|'\\\\''|:@op-project-path}' -w 80% -h 80% '/opt/op --config /c.json issues'"
 	if got := client.bindings["prefix:I"]; got != want {
 		t.Fatalf("I binding = %q, want %q", got, want)
 	}

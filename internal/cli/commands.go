@@ -369,10 +369,11 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 }
 
 // checkoutDirectory is the working directory, unless a checkout popup recorded
-// the focused pane and that directory is not a git repository. tmux starts the
-// popup in $HOME when it cannot enter the pane path, and an agent session can
-// be showing a repository while its process is not inside one. The pane path
-// is tried next, then the project window's checkout.
+// where it was opened from. tmux starts the popup in $HOME when it cannot
+// enter the pane path, and $HOME may itself be a repository, so the pane path
+// wins when it is a repository. The project window's checkout is next. An
+// agent session can be showing that checkout while its process is not inside
+// a repository.
 func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 	cwd, err := r.options.Getwd()
 	if err != nil {
@@ -394,7 +395,7 @@ func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 func checkoutCandidates(cwd, pane, project string) []string {
 	var candidates []string
 	seen := make(map[string]bool, 3)
-	for _, candidate := range []string{cwd, pane, project} {
+	for _, candidate := range []string{pane, cwd, project} {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" || seen[candidate] {
 			continue
