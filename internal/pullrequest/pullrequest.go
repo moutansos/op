@@ -352,7 +352,11 @@ func (c *Client) Workspace(ctx context.Context) (Workspace, error) {
 	output, err := c.run(ctx, c.directory, "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "not a git repository") {
-			return Workspace{}, domain.ResourceError(domain.ErrorCodeNotFound, op, c.directory, "not inside a git repository", err)
+			message := "not inside a git repository"
+			if c.directory != "" {
+				message += ": " + c.directory
+			}
+			return Workspace{}, domain.ResourceError(domain.ErrorCodeNotFound, op, c.directory, message, err)
 		}
 		return Workspace{}, commandError(ctx, op, c.directory, "find repository root", err)
 	}

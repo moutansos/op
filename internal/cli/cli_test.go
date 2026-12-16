@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -899,6 +900,68 @@ func TestPullRequestsOpenViewerForWorkingDirectory(t *testing.T) {
 	}
 	if runtime.serviceCalls != 0 {
 		t.Fatalf("op pr constructed the tmux service %d times", runtime.serviceCalls)
+	}
+}
+
+func TestPullRequestsUsePaneOrProjectWhenWorkingDirectoryIsNotARepository(t *testing.T) {
+	repos := map[string]bool{"/repos/muxplane": true, "/repos/project": true}
+	probe := func(_ context.Context, name string, args []string, stdout, _ io.Writer) error {
+		if name != "git" {
+			t.Fatalf("command = %s", name)
+		}
+		directory := ""
+		for index, arg := range args {
+			if arg == "-C" && index+1 < len(args) {
+				directory = args[index+1]
+			}
+		}
+		if !repos[directory] {
+			return errors.New("not a git repository")
+		}
+		fmt.Fprintln(stdout, "true")
+		return nil
+	}
+	for _, tc := range []struct {
+		name, pane, project, want string
+		cwdRepo                   bool
+	}{
+		{name: "pane path", pane: "/repos/muxplane", project: "/repos/project", want: "/repos/muxplane"},
+		{name: "project when the pane is not a repository", pane: "/tmp/scratch", project: "/repos/project", want: "/repos/project"},
+		{name: "working directory wins when it is a repository", pane: "/repos/muxplane", project: "/repos/other", want: "/repos/alpha/src", cwdRepo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime := newTestRuntime()
+			runtime.lookup["OP_PANE_PATH"] = tc.pane
+			runtime.lookup["OP_PROJECT_PATH"] = tc.project
+			if tc.cwdRepo {
+				repos["/repos/alpha/src"] = true
+				t.Cleanup(func() { delete(repos, "/repos/alpha/src") })
+			}
+			options := runtime.options()
+			options.RunCommand = probe
+			if code := Run(context.Background(), []string{"pr"}, options); code != 0 {
+				t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+			}
+			if runtime.prDirectory != tc.want {
+				t.Fatalf("directory = %q, want %q", runtime.prDirectory, tc.want)
+			}
+		})
+	}
+}
+
+func TestPullRequestsDirectoryFlagIgnoresPopupPaths(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.lookup["OP_PANE_PATH"] = "/repos/muxplane"
+	options := runtime.options()
+	options.RunCommand = func(context.Context, string, []string, io.Writer, io.Writer) error {
+		t.Fatal("explicit --directory must not probe other checkouts")
+		return nil
+	}
+	if code := Run(context.Background(), []string{"pr", "--directory", "/repos/beta"}, options); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
+	}
+	if runtime.prDirectory != "/repos/beta" {
+		t.Fatalf("directory = %q", runtime.prDirectory)
 	}
 }
 

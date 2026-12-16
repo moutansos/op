@@ -297,7 +297,8 @@ Press `ctrl+s` to request the run or `esc` to cancel. The form keeps your entrie
 ## Issue Viewer
 
 Press `prefix` + `I` (`ctrl+b` then `Shift+i` with tmux's default prefix) to open the issue viewer
-in a popup for the focused pane's checkout. You can also choose `issues` in a project's action menu
+in a popup for the focused pane's checkout, with the same directory fallback as the
+[pull request viewer](#pull-request-viewer). You can also choose `issues` in a project's action menu
 or run `op issues` from a checkout to browse up to 100 open issues.
 
 GitHub (including Enterprise) and Gitea use the same remote selection and credentials
@@ -324,7 +325,10 @@ to avoid posting the same comment twice.
 `op pr` links a workspace to its pull requests. It also appears as `pull-requests` in the plain `op`
 action menu. Press `prefix` + `R` (`ctrl+b R` with tmux's default
 prefix) to open it in a popup over the focused pane. The popup starts in that pane's directory, so the
-window of a project or agent session shows that checkout's pull requests. `op` installs the binding
+window of a project or agent session shows that checkout's pull requests. When the working directory
+is not a git repository, op tries the pane's path and then the project window's checkout. tmux starts
+the popup in your home directory when it cannot enter the pane path, and an agent session can be in
+a repository while the process working directory is not. `op` installs the binding
 on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree.
 If `op pr` fails before it starts, the popup stays open to show the error.
 
