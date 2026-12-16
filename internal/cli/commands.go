@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -353,8 +354,9 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 		return domain.ResourceError(domain.ErrorCodeDependency, "cli.dependencies", "git", "git executable was not found in PATH", err)
 	}
 	if directory == "" {
-		if directory, err = r.options.Getwd(); err != nil {
-			return domain.NewError(domain.ErrorCodeInternal, "cli."+command, "read working directory", err)
+		directory, err = r.checkoutDirectory(ctx)
+		if err != nil {
+			return err
 		}
 	}
 	if command == ciID {
@@ -364,6 +366,50 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 		return r.options.RunIssuesTUI(ctx, directory)
 	}
 	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory))
+}
+
+// checkoutDirectory is the working directory, unless a checkout popup recorded
+// where it was opened from. tmux starts the popup in $HOME when it cannot
+// enter the pane path, and $HOME may itself be a repository, so the pane path
+// wins when it is a repository. The project window's checkout is next. An
+// agent session can be showing that checkout while its process is not inside
+// a repository.
+func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
+	cwd, err := r.options.Getwd()
+	if err != nil {
+		return "", domain.NewError(domain.ErrorCodeInternal, "cli.checkout", "read working directory", err)
+	}
+	pane := strings.TrimSpace(r.options.LookupEnv(tmux.PanePathEnv))
+	project := strings.TrimSpace(r.options.LookupEnv(tmux.ProjectPathEnv))
+	if pane == "" && project == "" {
+		return cwd, nil
+	}
+	for _, candidate := range checkoutCandidates(cwd, pane, project) {
+		if r.insideGitRepository(ctx, candidate) {
+			return candidate, nil
+		}
+	}
+	return cwd, nil
+}
+
+func checkoutCandidates(cwd, pane, project string) []string {
+	var candidates []string
+	seen := make(map[string]bool, 3)
+	for _, candidate := range []string{pane, cwd, project} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		candidates = append(candidates, candidate)
+	}
+	return candidates
+}
+
+func (r *runner) insideGitRepository(ctx context.Context, directory string) bool {
+	var stdout, stderr bytes.Buffer
+	err := r.options.RunCommand(ctx, "git", []string{"-C", directory, "rev-parse", "--is-inside-work-tree"}, &stdout, &stderr)
+	return err == nil && strings.TrimSpace(stdout.String()) == "true"
 }
 
 func (r *runner) runDashboardTUI(ctx context.Context, service Service) error {

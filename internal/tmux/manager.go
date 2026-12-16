@@ -31,6 +31,16 @@ const (
 // PopupClientPIDEnv identifies the invoking client in op's pane-aware popups.
 const PopupClientPIDEnv = "OP_TMUX_POPUP_CLIENT_PID"
 
+// PanePathEnv is the focused pane's directory for a checkout popup. tmux
+// starts the popup in $HOME when it cannot enter that directory, so the path
+// is also passed explicitly.
+const PanePathEnv = "OP_PANE_PATH"
+
+// ProjectPathEnv is the managed window's project checkout, when the pane is
+// in a project window. A checkout viewer uses it when the pane itself is not
+// a git repository.
+const ProjectPathEnv = "OP_PROJECT_PATH"
+
 // ManagerConfig contains only values needed to orchestrate tmux.
 type ManagerConfig struct {
 	Session          string
@@ -39,9 +49,11 @@ type ManagerConfig struct {
 	StartDirectory   string
 	DashboardCommand string
 	TreeCommand      string
-	// PullRequestCommand runs in the prefix+R popup from the focused pane's directory.
+	// PullRequestCommand runs in the prefix+R popup from the focused pane's
+	// directory, falling back to the project checkout when that is not a repository.
 	PullRequestCommand string
-	// IssuesCommand runs in the prefix+I popup from the focused pane's directory.
+	// IssuesCommand runs in the prefix+I popup from the focused pane's
+	// directory, falling back to the project checkout when that is not a repository.
 	IssuesCommand string
 	// ProjectPickerCommand runs in the prefix+P popup with the focused pane's context.
 	ProjectPickerCommand string
@@ -1184,10 +1196,11 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		contains   []string
 	}
 	checkoutPopup := func(key, command string) popupBinding {
+		shell := checkoutPopupCommand(command)
 		return popupBinding{
 			table: "prefix", key: key,
-			command:  []string{"display-popup", "-EE", "-d", "#{pane_current_path}", "-w", "80%", "-h", "80%", command},
-			contains: append([]string{"display-popup", "pane_current_path"}, listKeysFragments(command)...),
+			command:  []string{"run-shell", "-C", shell},
+			contains: append([]string{"run-shell -C", PanePathEnv, "s|", ProjectPathEnv}, listKeysFragments(command)...),
 		}
 	}
 	bindings := []popupBinding{
@@ -1214,6 +1227,25 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// checkoutPopupCommand opens a repository viewer over the focused pane.
+// run-shell -C expands the pane id and the q: paths. ##{pane_current_path}
+// survives that pass so display-popup can quote the start directory itself.
+// display-popup does not expand -e, and when it cannot enter -d it starts the
+// process in $HOME, so the pane and project paths are passed either way.
+func checkoutPopupCommand(command string) string {
+	// Quote for tmux's lexer, not the shell. #{q:} backslash-escapes, and
+	// run-shell -C then treats '}' as syntax and a newline as a new command.
+	// s|'|'\\''| rewrites an embedded quote as the '\'' sequence inside the
+	// surrounding single quotes.
+	quote := "#{s|'|'\\\\''|:"
+	return "display-popup -EE -d '##{pane_current_path}' " +
+		"-e 'TMUX_PANE=#{pane_id}' " +
+		"-e " + PanePathEnv + "='" + quote + "pane_current_path}' " +
+		"-e " + ProjectPathEnv + "='" + quote + "@op-project-path}' " +
+		"-w 80% -h 80% " +
+		quoteTmuxArgument(strings.ReplaceAll(command, "#", "##"))
 }
 
 // panePopupCommand opens a popup over the focused pane via run-shell -C.

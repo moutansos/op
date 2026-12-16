@@ -210,8 +210,8 @@ func TestLoadReportsMissingRepositoryAndCLI(t *testing.T) {
 		"git rev-parse --show-toplevel": failed("fatal: not a git repository (or any of the parent directories): .git"),
 	}}
 	_, err := NewWithRunner("/tmp", runner, allowAll).Load(context.Background())
-	if !domain.IsCode(err, domain.ErrorCodeNotFound) {
-		t.Fatalf("err = %v, want not found", err)
+	if !domain.IsCode(err, domain.ErrorCodeNotFound) || !strings.Contains(err.Error(), "not inside a git repository: /tmp") {
+		t.Fatalf("err = %v, want not found for /tmp", err)
 	}
 
 	runner = &fakeRunner{responses: gitWorkspace("https://github.com/moutansos/op", cleanFeature)}
