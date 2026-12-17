@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +69,8 @@ type issueModel struct {
 	service       IssueService
 	snapshot      pullrequest.IssueSnapshot
 	cursor        int
+	top           int
+	count         int
 	detail        bool
 	comments      []pullrequest.IssueComment
 	lines         []string
@@ -323,6 +326,18 @@ func (m *issueModel) submit() tea.Cmd {
 }
 
 func (m *issueModel) key(key string) tea.Cmd {
+	// Digits build a vim-style count for the next motion. A leading 0 is not a count.
+	if strings.Trim(key, "0123456789") == "" && (m.count > 0 || key[0] != '0') {
+		for _, digit := range key {
+			m.count = min(m.count*10+int(digit-'0'), maxMotionCount)
+		}
+		return nil
+	}
+	count := m.count
+	m.count = 0
+	if count > 0 && key == "esc" {
+		return nil
+	}
 	switch key {
 	case "q":
 		return tea.Quit
@@ -365,12 +380,39 @@ func (m *issueModel) key(key string) tea.Cmd {
 		}
 	default:
 		if m.detail {
-			m.scroll = max(0, min(scrollPosition(key, m.scroll, m.bodyHeight()), len(m.lines)-m.bodyHeight()))
+			m.scroll = max(0, min(countedPosition(key, m.scroll, m.bodyHeight(), count), len(m.lines)-m.bodyHeight()))
 		} else {
-			m.cursor = max(0, min(scrollPosition(key, m.cursor, m.bodyHeight()), len(m.snapshot.Issues)-1))
+			m.cursor = max(0, min(countedPosition(key, m.cursor, m.bodyHeight(), count), len(m.snapshot.Issues)-1))
+			m.top = m.listStart()
 		}
 	}
 	return nil
+}
+
+const maxMotionCount = 9999
+
+// countedPosition applies a vim count: 5j moves five lines and 5G or 5g jumps
+// to line five. Without a count it behaves like scrollPosition.
+func countedPosition(key string, position, height, count int) int {
+	if count > 0 {
+		switch key {
+		case "up", "k":
+			return position - count
+		case "down", "j":
+			return position + count
+		case "g", "G":
+			return count - 1
+		}
+	}
+	return scrollPosition(key, position, height)
+}
+
+// listStart keeps the viewport still while the cursor stays on screen, so
+// relative numbers point at rows both above and below it.
+func (m *issueModel) listStart() int {
+	height := m.bodyHeight()
+	top := max(min(m.top, m.cursor), m.cursor-height+1)
+	return max(0, min(top, len(m.snapshot.Issues)-height))
 }
 
 // Reserve two header rows, a status line, and key hints.
@@ -400,10 +442,17 @@ func (m *issueModel) renderThread() {
 
 func (m *issueModel) listLines() []string {
 	var lines []string
-	start := max(0, m.cursor-m.bodyHeight()+1)
+	start := m.listStart()
+	// Like vim's number and relativenumber: the cursor row shows its position
+	// for counted G jumps and other rows show their distance for j and k.
+	gutter := len(strconv.Itoa(len(m.snapshot.Issues)))
 	for i := start; i < min(len(m.snapshot.Issues), start+m.bodyHeight()); i++ {
 		issue := m.snapshot.Issues[i]
-		row := prHeadingStyle.Render(fmt.Sprintf("#%-6d", issue.Number)) + " " + issue.Title
+		number := dimStyle.Render(fmt.Sprintf("%*d", gutter, abs(i-m.cursor)))
+		if i == m.cursor {
+			number = fmt.Sprintf("%-*d", gutter, i+1)
+		}
+		row := number + " " + prHeadingStyle.Render(fmt.Sprintf("#%-6d", issue.Number)) + " " + issue.Title
 		if m.width >= 60 {
 			row = joinSides(row, dimStyle.Render(truncate(issue.Author, 24)), m.width)
 		}
@@ -413,6 +462,13 @@ func (m *issueModel) listLines() []string {
 		lines = append(lines, row)
 	}
 	return lines
+}
+
+func abs(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 func issueErrorDetail(err error) string {
@@ -428,7 +484,7 @@ func issueErrorDetail(err error) string {
 func (m *issueModel) View() string {
 	header := prAppBadge.Render("Issues") + "  " + prBoldStyle.Render(ansi.Strip(m.snapshot.Workspace.Repo))
 	subtitle := dimStyle.Render(fmt.Sprintf("Open issues: %d", len(m.snapshot.Issues)))
-	help := keyHints(m.width, "n", "new issue", "enter", "open", "↑↓", "move", "r", "refresh", "q", "quit")
+	help := keyHints(m.width, "n", "new issue", "enter", "open", "↑↓", "move", "5j/5G", "jump", "r", "refresh", "q", "quit")
 	var body []string
 	notice, err := m.notice, m.readErr
 	status := notice
@@ -480,6 +536,9 @@ func (m *issueModel) View() string {
 		}
 	} else if err != nil {
 		status = errorStyle.Render(strings.TrimSpace(notice + " " + issueErrorDetail(err)))
+	}
+	if m.count > 0 && !m.posting {
+		status = joinSides(status, prKeyStyle.Render(strconv.Itoa(m.count)), m.width)
 	}
 	return viewerFrame(m.width, m.height, header, subtitle, body, status, help)
 }

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -260,6 +261,60 @@ func TestIssueReferencesAndHeadingsWrap(t *testing.T) {
 	view := strings.Join(strings.Fields(plain(m)), " ")
 	if !strings.Contains(view, "#17 is related to a different issue This is a long heading with more words") {
 		t.Fatalf("lost comment text:\n%s", plain(m))
+	}
+}
+
+func TestIssueListShowsRelativeNumbersAndJumpsByCount(t *testing.T) {
+	service := &fakeIssues{threads: map[int][]pullrequest.IssueComment{}}
+	for number := 30; number > 0; number-- {
+		service.issues = append(service.issues, pullrequest.Issue{Number: number, Title: fmt.Sprintf("Task %d", number)})
+	}
+	m := newIssueModel(t.Context(), service)
+	drain(t, m, m.Init())
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	rows := func() []string { return strings.Split(plain(m), "\n")[2:10] }
+	if got := rows(); !strings.HasPrefix(got[0], "1  #30") || !strings.HasPrefix(got[3], " 3 #27") {
+		t.Fatalf("missing relative numbers:\n%s", plain(m))
+	}
+
+	press(t, m, "0", "5")
+	if m.cursor != 0 || !strings.HasSuffix(strings.Split(plain(m), "\n")[10], "5") {
+		t.Fatalf("pending count not shown:\n%s", plain(m))
+	}
+	press(t, m, "j")
+	if m.selected().Number != 25 || m.count != 0 || !strings.HasPrefix(rows()[0], " 5 #30") {
+		t.Fatalf("5j selected #%d:\n%s", m.selected().Number, plain(m))
+	}
+	press(t, m, "1", "2", "G")
+	if m.selected().Number != 19 || !strings.HasPrefix(rows()[7], "12 #19") {
+		t.Fatalf("12G selected #%d:\n%s", m.selected().Number, plain(m))
+	}
+	// Moving up keeps the viewport, so rows below the cursor stay numbered.
+	press(t, m, "3", "k")
+	if m.selected().Number != 22 || !strings.HasPrefix(rows()[7], " 3 #19") {
+		t.Fatalf("3k selected #%d:\n%s", m.selected().Number, plain(m))
+	}
+	press(t, m, "4", "esc", "j", "9", "9", "j")
+	if m.detail || m.selected().Number != 1 {
+		t.Fatalf("esc must cancel a count and large counts clamp, got #%d:\n%s", m.selected().Number, plain(m))
+	}
+	press(t, m, "1", "g", "enter")
+	if !m.detail || m.selected().Number != 30 {
+		t.Fatalf("1g then enter opened #%d", m.selected().Number)
+	}
+}
+
+func TestIssueThreadScrollsByCount(t *testing.T) {
+	m, s := loadedIssues(t)
+	s.threads[17][0].Body = strings.Repeat("content\n", 40) + "last line"
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	press(t, m, "j", "enter", "1", "0", "j")
+	if m.scroll != 10 {
+		t.Fatalf("10j scrolled to %d", m.scroll)
+	}
+	press(t, m, "3", "k", "2", "0", "G")
+	if m.scroll != 19 {
+		t.Fatalf("20G scrolled to %d", m.scroll)
 	}
 }
 

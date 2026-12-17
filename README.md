@@ -322,6 +322,9 @@ and optional multiline description. Press `ctrl+s` to create and open the issue,
 If creation fails, the form keeps your draft.
 
 Use `↑`/`↓` or `j`/`k` to select an issue and `enter` to read its description and comments.
+The list shows vim-style relative line numbers: the selected row shows its position and other rows
+show their distance from it. Type a count before a motion to jump, such as `5j` or `3k` to move that
+many rows and `12G` to go to row 12. `esc` cancels a pending count. Counts also scroll an open issue.
 Scroll with the same keys or use `g`/`G` for the top or bottom. Press `c` to write a comment,
 `enter` for a new line, and `ctrl+s` to post. A failed post keeps your draft. `esc` cancels the
 draft or returns to the list. Press `r` to refresh the list or the open issue's comments, or `q`
