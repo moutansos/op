@@ -302,6 +302,17 @@ func TestIssueListShowsRelativeNumbersAndJumpsByCount(t *testing.T) {
 	if !m.detail || m.selected().Number != 30 {
 		t.Fatalf("1g then enter opened #%d", m.selected().Number)
 	}
+
+	// A resize moves the viewport; the next motion must not scroll it again.
+	press(t, m, "esc")
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 40})
+	press(t, m, "2", "0", "G")
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	press(t, m, "k")
+	if start := m.listStart(); start != 12 || m.selected().Number != 12 {
+		t.Fatalf("viewport moved to %d after resize, selected #%d:\n%s", start, m.selected().Number, plain(m))
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes})
 }
 
 func TestIssueThreadScrollsByCount(t *testing.T) {

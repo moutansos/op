@@ -135,6 +135,14 @@ func (m *issueModel) loadComments(posted bool) tea.Cmd {
 }
 
 func (m *issueModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	// Resizes, refreshes, and closes can move the cursor; keep the stored
+	// viewport in sync so the next motion does not scroll unexpectedly.
+	m.top = m.listStart()
+	return model, cmd
+}
+
+func (m *issueModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		atBottom := m.scroll > 0 && m.scroll+m.bodyHeight() == len(m.lines)
@@ -327,7 +335,7 @@ func (m *issueModel) submit() tea.Cmd {
 
 func (m *issueModel) key(key string) tea.Cmd {
 	// Digits build a vim-style count for the next motion. A leading 0 is not a count.
-	if strings.Trim(key, "0123456789") == "" && (m.count > 0 || key[0] != '0') {
+	if key != "" && strings.Trim(key, "0123456789") == "" && (m.count > 0 || key[0] != '0') {
 		for _, digit := range key {
 			m.count = min(m.count*10+int(digit-'0'), maxMotionCount)
 		}
@@ -383,7 +391,6 @@ func (m *issueModel) key(key string) tea.Cmd {
 			m.scroll = max(0, min(countedPosition(key, m.scroll, m.bodyHeight(), count), len(m.lines)-m.bodyHeight()))
 		} else {
 			m.cursor = max(0, min(countedPosition(key, m.cursor, m.bodyHeight(), count), len(m.snapshot.Issues)-1))
-			m.top = m.listStart()
 		}
 	}
 	return nil
@@ -392,7 +399,8 @@ func (m *issueModel) key(key string) tea.Cmd {
 const maxMotionCount = 9999
 
 // countedPosition applies a vim count: 5j moves five lines and 5G or 5g jumps
-// to line five. Without a count it behaves like scrollPosition.
+// to line five. Paging keys ignore the count, and without one it behaves like
+// scrollPosition.
 func countedPosition(key string, position, height, count int) int {
 	if count > 0 {
 		switch key {
@@ -448,7 +456,7 @@ func (m *issueModel) listLines() []string {
 	gutter := len(strconv.Itoa(len(m.snapshot.Issues)))
 	for i := start; i < min(len(m.snapshot.Issues), start+m.bodyHeight()); i++ {
 		issue := m.snapshot.Issues[i]
-		number := dimStyle.Render(fmt.Sprintf("%*d", gutter, abs(i-m.cursor)))
+		number := dimStyle.Render(fmt.Sprintf("%*d", gutter, max(i-m.cursor, m.cursor-i)))
 		if i == m.cursor {
 			number = fmt.Sprintf("%-*d", gutter, i+1)
 		}
@@ -464,13 +472,6 @@ func (m *issueModel) listLines() []string {
 	return lines
 }
 
-func abs(value int) int {
-	if value < 0 {
-		return -value
-	}
-	return value
-}
-
 func issueErrorDetail(err error) string {
 	detail := err.Error()
 	var typed *domain.Error
@@ -484,7 +485,7 @@ func issueErrorDetail(err error) string {
 func (m *issueModel) View() string {
 	header := prAppBadge.Render("Issues") + "  " + prBoldStyle.Render(ansi.Strip(m.snapshot.Workspace.Repo))
 	subtitle := dimStyle.Render(fmt.Sprintf("Open issues: %d", len(m.snapshot.Issues)))
-	help := keyHints(m.width, "n", "new issue", "enter", "open", "↑↓", "move", "5j/5G", "jump", "r", "refresh", "q", "quit")
+	help := keyHints(m.width, "n", "new issue", "enter", "open", "↑↓", "move", "r", "refresh", "q", "quit", "5j/5G", "jump")
 	var body []string
 	notice, err := m.notice, m.readErr
 	status := notice
