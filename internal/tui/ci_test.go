@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/moutansos/op/internal/pullrequest"
@@ -23,6 +24,10 @@ type fakeCI struct {
 	forge            pullrequest.Forge
 	draft            pullrequest.Dispatch
 	err              error
+	// job answers Job when set.
+	job                *pullrequest.Job
+	jobReads, runReads int
+	jobErr             error
 }
 
 func (s *fakeCI) LoadCI(context.Context) (pullrequest.CISnapshot, error) {
@@ -56,11 +61,19 @@ func (s *fakeCI) Dispatch(_ context.Context, w pullrequest.Workspace, id string,
 
 func (s *fakeCI) RunJobs(_ context.Context, _ pullrequest.Workspace, run pullrequest.CIRun) ([]pullrequest.Check, error) {
 	s.readRun = run.ID
+	s.runReads++
 	return s.jobs, nil
 }
 
 func (s *fakeCI) Job(_ context.Context, _ pullrequest.Workspace, check pullrequest.Check) (pullrequest.Job, error) {
 	s.readJob = check.JobID
+	s.jobReads++
+	if s.jobErr != nil {
+		return pullrequest.Job{}, s.jobErr
+	}
+	if s.job != nil {
+		return *s.job, nil
+	}
 	return pullrequest.Job{Name: check.Name, State: pullrequest.CheckFail, Log: "##[error]tests failed", Steps: []pullrequest.Step{{Name: "Run tests"}}}, nil
 }
 
@@ -94,6 +107,184 @@ func TestCIJobsRefreshAndLateReads(t *testing.T) {
 	press(t, m, "esc")
 	if m.screen != ciRuns {
 		t.Fatal("did not return to runs")
+	}
+}
+
+// liveCIModel records the waits of live refreshes instead of sleeping; fire
+// stands in for the timer of the latest one.
+func liveCIModel(t *testing.T, s *fakeCI) (m *ciModel, waits *[]time.Duration, fire func()) {
+	m = newCIModel(t.Context(), s)
+	waits = new([]time.Duration)
+	m.tick = func(wait time.Duration, msg func(time.Time) tea.Msg) tea.Cmd {
+		*waits = append(*waits, wait)
+		return func() tea.Msg { return msg(time.Time{}) }
+	}
+	fire = func() {
+		_, read := m.Update(ciLiveTick{live: m.live})
+		drain(t, m, read)
+	}
+	return m, waits, fire
+}
+
+func TestCILogStreamsOnceAWaitingJobStarts(t *testing.T) {
+	pending := pullrequest.CheckPending
+	s := &fakeCI{
+		runs: []pullrequest.CIRun{{ID: 139, Number: "139", State: pending}},
+		jobs: []pullrequest.Check{{JobID: 5, Name: "deploy", State: pending}},
+		job:  &pullrequest.Job{State: pending, LogError: "The log is not available yet: HTTP 404: job not started"},
+	}
+	m, waits, fire := liveCIModel(t, s)
+	drain(t, m, m.Init())
+	press(t, m, "enter")
+	view := plain(m)
+	if m.screen != ciLog || !strings.Contains(view, "Waiting for the log") || !strings.Contains(view, "job not started") || !strings.Contains(view, "Live:") {
+		t.Fatalf("waiting job view:\n%s", view)
+	}
+	if len(*waits) != 1 || (*waits)[0] != liveLogRefresh {
+		t.Fatalf("waits = %v, want one live refresh", *waits)
+	}
+
+	// Nothing changed: the next read waits twice as long.
+	fire()
+	if s.jobReads != 2 || (*waits)[1] != 2*liveLogRefresh {
+		t.Fatalf("reads = %d, waits = %v", s.jobReads, *waits)
+	}
+
+	// The job starts and its log streams in, following the end.
+	s.job = &pullrequest.Job{State: pending, Steps: []pullrequest.Step{{Name: "Set up job", State: pending}}, Log: strings.Repeat("step\n", 100)}
+	fire()
+	if !strings.Contains(plain(m), "Set up job") || m.scroll != 100-m.logHeight() || (*waits)[2] != liveLogRefresh {
+		t.Fatalf("scroll = %d, waits = %v\n%s", m.scroll, *waits, plain(m))
+	}
+	s.job.Log = strings.Repeat("step\n", 150)
+	fire()
+	if m.scroll != 150-m.logHeight() {
+		t.Fatalf("log at %d, want it to follow the end", m.scroll)
+	}
+
+	// Scrolling stays responsive, and a scrolled-up log stays put.
+	press(t, m, "g")
+	s.job.Log = strings.Repeat("step\n", 160)
+	fire()
+	if m.scroll != 0 {
+		t.Fatalf("scrolled-up log moved to %d", m.scroll)
+	}
+
+	// A failed read keeps the log and tries again later.
+	s.jobErr = errors.New("HTTP 502")
+	fire()
+	if !strings.Contains(plain(m), "HTTP 502") || !strings.Contains(plain(m), "step") || len(*waits) != 6 {
+		t.Fatalf("failed read, waits = %v:\n%s", *waits, plain(m))
+	}
+	s.jobErr = nil
+
+	// The job fails: jump to its error and stop following.
+	s.job = &pullrequest.Job{State: pullrequest.CheckFail, Log: strings.Repeat("step\n", 120) + "panic: boom\n" + strings.Repeat("after\n", 50)}
+	fire()
+	if m.scroll != 117 || len(*waits) != 6 || strings.Contains(plain(m), "Live:") || m.jobs[0].State != pullrequest.CheckFail {
+		t.Fatalf("finished job: scroll = %d, waits = %v\n%s", m.scroll, *waits, plain(m))
+	}
+}
+
+func TestCILiveReadsStopWhenLeavingTheScreen(t *testing.T) {
+	pending := pullrequest.CheckPending
+	s := &fakeCI{
+		runs: []pullrequest.CIRun{{ID: 1, Number: "1", State: pending}},
+		jobs: []pullrequest.Check{{JobID: 1, Name: "Lint", State: pullrequest.CheckPass}, {JobID: 2, Name: "Test", State: pending}},
+		job:  &pullrequest.Job{State: pending},
+	}
+	m, waits, fire := liveCIModel(t, s)
+	drain(t, m, m.Init())
+	press(t, m, "enter", "j")
+	if len(*waits) != 1 || !strings.Contains(plain(m), "Live:") {
+		t.Fatalf("running jobs are not followed: %v", *waits)
+	}
+
+	// Job states refresh in place and keep the selected job.
+	s.jobs = []pullrequest.Check{{JobID: 2, Name: "Test", State: pullrequest.CheckFail}, {JobID: 1, Name: "Lint", State: pullrequest.CheckPass}}
+	fire()
+	if s.runReads != 2 || m.jobs[m.job].JobID != 2 || len(*waits) != 1 {
+		t.Fatalf("reads = %d, selected = %+v, waits = %v", s.runReads, m.jobs[m.job], *waits)
+	}
+
+	s.jobs[0].State = pending
+	press(t, m, "r", "enter")
+	stale, scheduled := m.live, len(*waits)
+	press(t, m, "esc")
+	reads := s.jobReads
+	if _, read := m.Update(ciLiveTick{live: stale}); read != nil || s.jobReads != reads || m.screen != ciJobs {
+		t.Fatal("a live read continued after leaving the log")
+	}
+	// A read that was in flight when the log closed is dropped too.
+	if _, next := m.Update(ciLiveRead{live: stale, err: errors.New("late")}); next != nil || m.err != nil || m.screen != ciJobs {
+		t.Fatal("a stale live read was applied")
+	}
+	// The running jobs are followed again.
+	runReads := s.runReads
+	fire()
+	if len(*waits) != scheduled+2 || s.runReads != runReads+1 {
+		t.Fatalf("jobs not followed after leaving the log: waits = %v", *waits)
+	}
+}
+
+func TestCIRunWithoutJobsOpensItsOnlyJobOnceItAppears(t *testing.T) {
+	s := &fakeCI{
+		runs: []pullrequest.CIRun{{ID: 7, Number: "7", State: pullrequest.CheckPending}},
+		job:  &pullrequest.Job{State: pullrequest.CheckPending, Log: "starting\n"},
+	}
+	m, _, fire := liveCIModel(t, s)
+	drain(t, m, m.Init())
+	press(t, m, "enter")
+	if m.screen != ciJobs || !strings.Contains(plain(m), "No jobs yet.") {
+		t.Fatalf("queued run:\n%s", plain(m))
+	}
+	s.jobs = []pullrequest.Check{{JobID: 9, Name: "build", State: pullrequest.CheckPending}}
+	fire()
+	if m.screen != ciLog || s.readJob != 9 || !strings.Contains(plain(m), "starting") {
+		t.Fatalf("did not open the new job:\n%s", plain(m))
+	}
+	// More jobs may have appeared since, so esc shows the jobs list.
+	s.jobs = append(s.jobs, pullrequest.Check{JobID: 10, Name: "test", State: pullrequest.CheckPending})
+	press(t, m, "esc")
+	if m.screen != ciJobs || len(m.jobs) != 2 {
+		t.Fatalf("esc after a job opened on its own:\n%s", plain(m))
+	}
+}
+
+func TestCILiveReadsPauseAndFinishedJobsWaitForTheirLog(t *testing.T) {
+	pending := pullrequest.CheckPending
+	s := &fakeCI{
+		runs: []pullrequest.CIRun{{ID: 3, Number: "3", State: pending}},
+		jobs: []pullrequest.Check{{JobID: 4, Name: "build", State: pending}},
+		job:  &pullrequest.Job{State: pending, LogError: "not started"},
+	}
+	m, waits, fire := liveCIModel(t, s)
+	drain(t, m, m.Init())
+	press(t, m, "enter")
+	for len(*waits) < 100 && m.following() {
+		fire()
+	}
+	if s.jobReads != maxIdleLiveReads+1 || !strings.Contains(plain(m), "paused") {
+		t.Fatalf("reads = %d\n%s", s.jobReads, plain(m))
+	}
+	press(t, m, "r")
+	if !m.following() {
+		t.Fatal("r did not resume live reads")
+	}
+
+	// The job finishes before its log is served: keep reading a little.
+	s.job = &pullrequest.Job{State: pullrequest.CheckPass, LogError: "HTTP 404: Not Found"}
+	reads := s.jobReads
+	for len(*waits) < 200 && m.following() {
+		fire()
+	}
+	if s.jobReads-reads != maxLateLogReads+1 {
+		t.Fatalf("finished job read %d times", s.jobReads-reads)
+	}
+	s.job = &pullrequest.Job{State: pullrequest.CheckPass, Log: "built\n"}
+	press(t, m, "r")
+	if !strings.Contains(plain(m), "built") {
+		t.Fatalf("late log:\n%s", plain(m))
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,101 @@ const (
 	maxChecksBackoff     = 2 * time.Minute
 )
 
+// liveLogRefresh re-reads an open running job, so its log streams in while
+// it runs and appears as soon as a waiting job starts. Azure DevOps reads
+// every job log of a build each time, so it starts slower. Each read that
+// changes nothing doubles the wait, up to maxLiveLogBackoff; a growing log
+// keeps the pace. After maxIdleLiveReads reads without a change, such as a
+// run cancelled while queued that still looks queued, live reads pause.
+// A job that finishes before its log is served is read maxLateLogReads more
+// times.
+const (
+	liveLogRefresh      = 2 * time.Second
+	azureLiveLogRefresh = 6 * time.Second
+	maxLiveLogBackoff   = 15 * time.Second
+	maxIdleLiveReads    = 40
+	maxLateLogReads     = 5
+)
+
+func liveRefresh(forge pullrequest.Forge) time.Duration {
+	if forge == pullrequest.ForgeAzureDevOps {
+		return azureLiveLogRefresh
+	}
+	return liveLogRefresh
+}
+
+type liveChange int
+
+const (
+	liveSame liveChange = iota
+	// liveGrew means only the log grew.
+	liveGrew
+	liveProgressed
+)
+
+// liveFollow paces the live reads of an open job or jobs list.
+type liveFollow struct {
+	wait time.Duration
+	// idle counts the reads in a row that changed nothing.
+	idle int
+	// ran records that the job was seen running.
+	ran bool
+}
+
+// record notes a read and returns the wait before the next one.
+func (f *liveFollow) record(change liveChange, base time.Duration) time.Duration {
+	switch change {
+	case liveProgressed:
+		f.wait, f.idle = base, 0
+	case liveGrew:
+		f.wait, f.idle = max(f.wait, base), 0
+	default:
+		f.wait, f.idle = min(max(2*f.wait, base), maxLiveLogBackoff), f.idle+1
+	}
+	return f.wait
+}
+
+// recordJob notes a read of a job and reports how it changed.
+func (f *liveFollow) recordJob(shown, read pullrequest.Job, base time.Duration) liveChange {
+	change := compareJobs(shown, read)
+	f.ran = f.ran || read.State == pullrequest.CheckPending
+	f.record(change, base)
+	return change
+}
+
+// follows reports whether a job is still worth re-reading: it runs, or it
+// finished while shown and its log is not served yet.
+func (f liveFollow) follows(job pullrequest.Job) bool {
+	if job.State == pullrequest.CheckPending {
+		return f.idle < maxIdleLiveReads
+	}
+	return f.ran && job.Log == "" && job.LogError != "" && f.idle < maxLateLogReads
+}
+
+func compareJobs(shown, read pullrequest.Job) liveChange {
+	switch {
+	case shown.State != read.State || shown.LogError != read.LogError || !slices.EqualFunc(shown.Steps, read.Steps, sameStep):
+		return liveProgressed
+	case shown.Log != read.Log:
+		return liveGrew
+	}
+	return liveSame
+}
+
+// sameStep and sameCheck compare times as instants: Gitea reports them in
+// the server's zone, which can decode to a new location on every read.
+func sameStep(a, b pullrequest.Step) bool {
+	a.StartedAt, a.CompletedAt = a.StartedAt.UTC(), a.CompletedAt.UTC()
+	b.StartedAt, b.CompletedAt = b.StartedAt.UTC(), b.CompletedAt.UTC()
+	return a == b
+}
+
+func sameCheck(a, b pullrequest.Check) bool {
+	a.StartedAt, a.CompletedAt = a.StartedAt.UTC(), a.CompletedAt.UTC()
+	b.StartedAt, b.CompletedAt = b.StartedAt.UTC(), b.CompletedAt.UTC()
+	return a == b
+}
+
 // prChecks and prDiff belong to the head commit they were loaded for; a
 // push to the pull request makes them stale.
 type prChecks struct {
@@ -86,13 +182,15 @@ type prDiff struct {
 }
 
 type prJob struct {
-	job     pullrequest.Job
-	lines   []logLine
-	errors  []int
-	groups  []int
-	err     error
-	loading bool
-	loaded  bool
+	job         pullrequest.Job
+	lines       []logLine
+	errors      []int
+	groups      []int
+	err         error
+	loading     bool
+	loaded      bool
+	follow      liveFollow
+	nextRefresh time.Time
 }
 
 type pullRequestsLoadedMsg struct {
@@ -158,7 +256,8 @@ type pullRequestModel struct {
 	err         error
 	width       int
 	height      int
-	// refreshInterval paces re-reading running checks; 0 disables it.
+	// refreshInterval paces re-reading running checks; 0 disables it and
+	// the live refresh of a running job.
 	refreshInterval time.Duration
 	now             func() time.Time
 	openURL         func(string) error
@@ -257,7 +356,9 @@ func (m pullRequestModel) checksTickCmd() tea.Cmd {
 	if m.refreshInterval <= 0 {
 		return nil
 	}
-	return tea.Tick(m.refreshInterval, func(time.Time) tea.Msg { return prChecksTickMsg{} })
+	// Ticks come often enough for a running job's log; checks keep their
+	// own pace through nextRefresh.
+	return tea.Tick(min(m.refreshInterval, liveLogRefresh), func(time.Time) tea.Msg { return prChecksTickMsg{} })
 }
 
 func (m pullRequestModel) mergeCmd(pull pullrequest.PullRequest, action pullRequestAction) tea.Cmd {
@@ -431,11 +532,15 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		viewing := m.screen == prJobScreen && m.jobCheck.JobKey() == msg.id
 		atEnd := viewing && m.scroll >= len(state.lines)-m.bodyHeight()
 		wasRunning := state.job.State == pullrequest.CheckPending
-		state.loading, state.loaded, state.err = false, true, msg.err
-		if msg.err == nil {
+		base := liveRefresh(m.snapshot.Workspace.Forge)
+		if msg.err != nil {
+			state.follow.record(liveSame, base)
+		} else if change := state.follow.recordJob(state.job, msg.job, base); !refresh || change != liveSame {
 			state.job = msg.job
 			state.lines, state.errors, state.groups = parseLog(msg.job.Log)
 		}
+		state.nextRefresh = m.now().Add(state.follow.wait)
+		state.loading, state.loaded, state.err = false, true, msg.err
 		switch {
 		case !viewing:
 		case !refresh:
@@ -467,7 +572,7 @@ func (m pullRequestModel) refreshRunningCmd() tea.Cmd {
 		cmds = append(cmds, m.loadChecksCmd(true))
 	}
 	if m.screen == prJobScreen {
-		if state := m.jobs[m.jobCheck.JobKey()]; state != nil && state.loaded && state.job.State == pullrequest.CheckPending {
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil && state.loaded && state.follow.follows(state.job) && !m.now().Before(state.nextRefresh) {
 			cmds = append(cmds, m.loadJobCmd(true))
 		}
 	}
@@ -720,6 +825,10 @@ func (m pullRequestModel) handleJobKey(key string) (tea.Model, tea.Cmd) {
 		m.screen, m.scroll = prDetailScreen, 0
 		return m, nil
 	case "r":
+		if state := m.jobs[m.jobCheck.JobKey()]; state != nil {
+			// Resumes live reads that paused.
+			state.follow.idle = 0
+		}
 		return m, m.loadJobCmd(true)
 	case "e", "E":
 		if state := m.jobs[m.jobCheck.JobKey()]; state != nil {

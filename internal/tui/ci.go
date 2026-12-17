@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -61,10 +62,19 @@ type ciModel struct {
 	err                error
 	notice             string
 	width, height      int
+	// live numbers the chain of reads that follows a running run's jobs or
+	// job; leaving the screen or reloading it starts a new number.
+	live       int
+	jobsFollow liveFollow
+	cancelLive context.CancelFunc
+	tick       func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	// openedLive records that the only job of a run that had none opened
+	// on its own.
+	openedLive bool
 }
 
 func newCIModel(ctx context.Context, service CIService) *ciModel {
-	return &ciModel{ctx: ctx, service: service, width: 80, height: 24}
+	return &ciModel{ctx: ctx, service: service, width: 80, height: 24, tick: tea.Tick}
 }
 
 type ciLoaded struct {
@@ -80,9 +90,19 @@ type ciLoaded struct {
 
 type ciDispatched struct{ err error }
 
+type ciLiveTick struct{ live int }
+
+type ciLiveRead struct {
+	live int
+	jobs []pullrequest.Check
+	job  pullrequest.Job
+	err  error
+}
+
 func (m *ciModel) Init() tea.Cmd { return m.load() }
 
 func (m *ciModel) load() tea.Cmd {
+	m.stopLive()
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.cancelRead, m.err = cancel, nil
 	screen, service, snapshot := m.screen, m.service, m.snapshot
@@ -149,11 +169,10 @@ func (m *ciModel) loaded(msg ciLoaded) tea.Cmd {
 		if len(m.jobs) == 1 {
 			return m.openLog()
 		}
+		return m.followJobs(liveProgressed)
 	case ciLog:
-		m.log = prJob{job: msg.job, loaded: true}
-		m.log.lines, m.log.errors, m.log.groups = parseLog(msg.job.Log)
-		m.scroll = initialLogScroll(&m.log, m.logHeight())
-		m.clampScroll()
+		m.showJob(msg.job)
+		return m.followLive()
 	case ciWorkflows:
 		if m.filter > 0 {
 			id := m.workflows[m.filter-1].ID
@@ -175,6 +194,161 @@ func (m *ciModel) loaded(msg ciLoaded) tea.Cmd {
 	return nil
 }
 
+// showJob shows a read of the open job. A re-read keeps a log scrolled to
+// its end following it as it grows, and jumps to the first error of a job
+// that has just failed.
+func (m *ciModel) showJob(job pullrequest.Job) {
+	refresh := m.log.loaded
+	follow := m.log.follow
+	if change := follow.recordJob(m.log.job, job, m.liveBase()); refresh && change == liveSame {
+		m.log.follow = follow
+		return
+	}
+	atEnd := m.scroll >= len(m.log.lines)-m.logHeight()
+	wasRunning := m.log.job.State == pullrequest.CheckPending
+	m.log = prJob{job: job, loaded: true, follow: follow}
+	m.log.lines, m.log.errors, m.log.groups = parseLog(job.Log)
+	switch {
+	case !refresh, wasRunning && job.State == pullrequest.CheckFail && len(m.log.errors) > 0:
+		m.scroll = initialLogScroll(&m.log, m.logHeight())
+	case atEnd:
+		m.scroll = len(m.log.lines)
+	}
+	m.clampScroll()
+	m.jobs[m.job].State = job.State
+}
+
+func (m *ciModel) liveBase() time.Duration { return liveRefresh(m.snapshot.Workspace.Forge) }
+
+// running reports whether the open run's jobs or the open job still run.
+func (m *ciModel) running() bool {
+	switch m.screen {
+	case ciJobs:
+		if len(m.jobs) == 0 {
+			return m.snapshot.Runs[m.run].State == pullrequest.CheckPending
+		}
+		for _, job := range m.jobs {
+			if job.State == pullrequest.CheckPending {
+				return true
+			}
+		}
+	case ciLog:
+		return m.log.loaded && m.log.job.State == pullrequest.CheckPending
+	}
+	return false
+}
+
+// following reports whether live reads follow the open run's jobs or job.
+func (m *ciModel) following() bool {
+	switch m.screen {
+	case ciJobs:
+		return m.running() && m.jobsFollow.idle < maxIdleLiveReads
+	case ciLog:
+		return m.log.loaded && m.log.follow.follows(m.log.job)
+	}
+	return false
+}
+
+// followJobs records a read of the jobs list and schedules the next one.
+func (m *ciModel) followJobs(change liveChange) tea.Cmd {
+	m.jobsFollow.record(change, m.liveBase())
+	return m.followLive()
+}
+
+// followLive schedules the next live read while the screen is followed.
+func (m *ciModel) followLive() tea.Cmd {
+	if !m.following() {
+		return nil
+	}
+	wait := m.jobsFollow.wait
+	if m.screen == ciLog {
+		wait = m.log.follow.wait
+	}
+	live := m.live
+	return m.tick(wait, func(time.Time) tea.Msg { return ciLiveTick{live: live} })
+}
+
+// stopLive ends the current chain of live reads. The next chain starts at
+// full pace, which also resumes live reads that paused.
+func (m *ciModel) stopLive() {
+	m.live++
+	m.jobsFollow = liveFollow{}
+	m.log.follow.wait, m.log.follow.idle = 0, 0
+	if m.cancelLive != nil {
+		m.cancelLive()
+		m.cancelLive = nil
+	}
+}
+
+func (m *ciModel) readLive(live int) tea.Cmd {
+	if live != m.live {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.cancelLive = cancel
+	screen, service, workspace, run := m.screen, m.service, m.snapshot.Workspace, m.snapshot.Runs[m.run]
+	var check pullrequest.Check
+	if screen == ciLog {
+		check = m.jobs[m.job]
+	}
+	return func() tea.Msg {
+		msg := ciLiveRead{live: live}
+		if screen == ciJobs {
+			msg.jobs, msg.err = service.RunJobs(ctx, workspace, run)
+		} else {
+			msg.job, msg.err = service.Job(ctx, workspace, check)
+		}
+		return msg
+	}
+}
+
+func (m *ciModel) liveRead(msg ciLiveRead) tea.Cmd {
+	if msg.live != m.live {
+		return nil
+	}
+	m.cancelLive()
+	m.cancelLive = nil
+	if msg.err != nil {
+		// Keep what is shown and try again later.
+		m.err = msg.err
+		if m.screen == ciJobs {
+			return m.followJobs(liveSame)
+		}
+		m.log.follow.record(liveSame, m.liveBase())
+		return m.followLive()
+	}
+	m.err = nil
+	switch m.screen {
+	case ciJobs:
+		change := liveSame
+		if !slices.EqualFunc(m.jobs, msg.jobs, sameCheck) {
+			change = liveProgressed
+		}
+		first := len(m.jobs) == 0
+		var selected int64
+		if m.job < len(m.jobs) {
+			selected = m.jobs[m.job].JobID
+		}
+		m.jobs, m.job = msg.jobs, 0
+		for i, job := range m.jobs {
+			if job.JobID == selected {
+				m.job = i
+				break
+			}
+		}
+		if first && len(m.jobs) == 1 {
+			// More jobs may follow, so esc returns to the jobs list.
+			m.openedLive = true
+			return m.openLog()
+		}
+		return m.followJobs(change)
+	case ciLog:
+		m.showJob(msg.job)
+		return m.followLive()
+	}
+	return nil
+}
+
 func (m *ciModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -185,6 +359,10 @@ func (m *ciModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampScroll()
 	case ciLoaded:
 		return m, m.loaded(msg)
+	case ciLiveTick:
+		return m, m.readLive(msg.live)
+	case ciLiveRead:
+		return m, m.liveRead(msg)
 	case ciDispatched:
 		m.posting, m.err = false, msg.err
 		if msg.err == nil {
@@ -228,7 +406,10 @@ func (m *ciModel) back() tea.Cmd {
 		m.cancelRead()
 		m.cancelRead = nil
 	}
+	m.stopLive()
 	m.err, m.notice = nil, ""
+	openedLive := m.openedLive
+	m.openedLive = false
 	switch m.screen {
 	case ciRuns:
 		return tea.Quit
@@ -241,9 +422,14 @@ func (m *ciModel) back() tea.Cmd {
 	case ciLog:
 		m.log, m.scroll = prJob{}, 0
 		m.screen = ciJobs
+		if openedLive {
+			return m.load()
+		}
 		if len(m.jobs) == 1 {
 			m.screen = ciRuns
+			return nil
 		}
+		return m.followJobs(liveProgressed)
 	default:
 		m.screen = ciRuns
 	}
@@ -303,7 +489,7 @@ func (m *ciModel) key(key string) tea.Cmd {
 			return nil
 		}
 		if key == "enter" && len(m.snapshot.Runs) > 0 {
-			m.screen, m.jobs, m.job = ciJobs, nil, 0
+			m.screen, m.jobs, m.job, m.openedLive = ciJobs, nil, 0, false
 			return m.load()
 		}
 		m.run = move(m.run, len(m.snapshot.Runs))
@@ -458,6 +644,12 @@ func (m *ciModel) View() string {
 			j := m.jobs[i]
 			return joinSides(checkIcon(j.State)+"  "+j.Name, shortDuration(j.Duration()), m.width)
 		})
+		if len(m.jobs) == 0 && m.cancelRead == nil && m.err == nil {
+			body = []string{dimStyle.Render("No jobs.")}
+			if m.running() {
+				body = []string{dimStyle.Render("No jobs yet.")}
+			}
+		}
 	case ciLog:
 		subtitle = "#" + m.snapshot.Runs[m.run].Number + "  " + m.jobs[m.job].Name
 		help = keyHints(m.width, "esc", "back", "r", "refresh", "↑↓", "scroll", "e/E", "error", "n/p", "step")
@@ -487,6 +679,10 @@ func (m *ciModel) View() string {
 		status = errorStyle.Render(strings.TrimSpace(m.notice + " " + issueErrorDetail(m.err)))
 	} else if m.cancelRead != nil {
 		status = strings.TrimSpace(m.notice + " Loading…")
+	} else if status == "" && m.following() {
+		status = "Live: refreshing automatically."
+	} else if status == "" && m.running() {
+		status = "Live updates paused after a long time without changes; press r to resume."
 	}
 	return viewerFrame(m.width, m.height, header, subtitle, body, status, help)
 }
