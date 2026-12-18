@@ -71,7 +71,10 @@ type agentsModel struct {
 	count            int
 	gPending         bool
 	expanded         map[string]bool
-	placed           bool
+	// placed is set once a live tmux snapshot or the operator owns the cursor.
+	// A cache preview must not keep that cursor after the live session arrives.
+	placed   bool
+	liveTmux bool
 }
 
 func newAgentsModel(ctx context.Context, service domain.Service, options Options) agentsModel {
@@ -105,7 +108,7 @@ func (m agentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = msg.err
 			return m, nil
 		}
-		m.tmux, m.haveTmux = msg.snapshot, true
+		m.tmux, m.haveTmux, m.liveTmux = msg.snapshot, true, true
 		if m.haveStats {
 			m.err = nil
 			m.syncLines()
@@ -188,15 +191,19 @@ func (m agentsModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cancel()
 		return m, tea.Quit
 	case "up", "k":
+		m.ownCursor()
 		m.count = 0
 		m.moveCursor(-step)
 	case "down", "j":
+		m.ownCursor()
 		m.count = 0
 		m.moveCursor(step)
 	case "home":
+		m.ownCursor()
 		m.count = 0
 		m.cursor, m.offset = 0, 0
 	case "g", "G":
+		m.ownCursor()
 		target := 0
 		if jump == agentJumpBottom {
 			target = len(m.lines) - 1
@@ -207,14 +214,27 @@ func (m agentsModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.count = 0
 		m.jumpCursor(target)
 	case " ":
+		m.ownCursor()
 		m.count = 0
 		m.toggleGroup()
 	case "r":
+		// A load already in flight is the newest request. Starting another
+		// would let the slower one overwrite it.
+		if m.tmuxRefreshing && m.statsRefreshing {
+			return m, nil
+		}
 		m.count = 0
 		m.err = nil
-		m.tmuxRefreshing = true
-		m.statsRefreshing = true
-		return m, tea.Batch(m.loadTmuxCmd(), m.loadStatsCmd())
+		var cmds []tea.Cmd
+		if !m.tmuxRefreshing {
+			m.tmuxRefreshing = true
+			cmds = append(cmds, m.loadTmuxCmd())
+		}
+		if !m.statsRefreshing {
+			m.statsRefreshing = true
+			cmds = append(cmds, m.loadStatsCmd())
+		}
+		return m, tea.Batch(cmds...)
 	case "enter":
 		m.count = 0
 		if m.operation != "" || m.cursor < 0 || m.cursor >= len(m.lines) {
@@ -339,6 +359,14 @@ func (m *agentsModel) toggleGroup() {
 	m.ensureCursorVisible()
 }
 
+// ownCursor keeps a keypress from being replaced when the first live snapshot
+// arrives. A cache preview does not count.
+func (m *agentsModel) ownCursor() {
+	if len(m.lines) > 0 {
+		m.placed = true
+	}
+}
+
 func (m *agentsModel) syncLines() {
 	var selected agentLine
 	hasSelection := m.placed && m.cursor >= 0 && m.cursor < len(m.lines)
@@ -352,28 +380,87 @@ func (m *agentsModel) syncLines() {
 			return
 		}
 		m.cursor = m.initialCursor()
-		m.placed = true
+		if m.liveTmux {
+			m.placed = true
+		}
 	case hasSelection:
 		m.cursor = m.restoreCursor(selected)
 	}
 	m.ensureCursorVisible()
 }
 
+// initialCursor prefers the active window, then another window of that
+// project, then the nearest window that actually has an agent. Rank order is
+// only the fallback, so an editor pane does not jump to an unrelated project.
 func (m agentsModel) initialCursor() int {
-	if m.tmux.Session == nil {
+	if m.tmux.Session == nil || len(m.lines) == 0 {
 		return 0
 	}
-	for _, window := range m.tmux.Session.Windows {
-		if !window.Active {
-			continue
+	var active *domain.TmuxWindow
+	for i := range m.tmux.Session.Windows {
+		if m.tmux.Session.Windows[i].Active {
+			active = &m.tmux.Session.Windows[i]
+			break
 		}
-		for i, line := range m.lines {
-			if line.kind == agentGroupLine && line.windowID == window.ID {
-				return i
+	}
+	if active == nil {
+		return 0
+	}
+	if i, ok := m.groupIndex(active.ID); ok {
+		return i
+	}
+	if active.ProjectID != "" {
+		for _, line := range m.lines {
+			if line.kind != agentGroupLine {
+				continue
+			}
+			window, ok := m.windowByID(line.windowID)
+			if ok && window.ProjectID == active.ProjectID {
+				if i, found := m.groupIndex(line.windowID); found {
+					return i
+				}
 			}
 		}
 	}
+	best, bestDist, found := 0, 0, false
+	for i, line := range m.lines {
+		if line.kind != agentGroupLine {
+			continue
+		}
+		window, ok := m.windowByID(line.windowID)
+		if !ok {
+			continue
+		}
+		dist := distance(window.Index, active.Index)
+		if !found || dist < bestDist {
+			best, bestDist, found = i, dist, true
+		}
+	}
+	if found {
+		return best
+	}
 	return 0
+}
+
+func (m agentsModel) groupIndex(windowID string) (int, bool) {
+	for i, line := range m.lines {
+		if line.kind == agentGroupLine && line.windowID == windowID {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (m agentsModel) windowByID(windowID string) (domain.TmuxWindow, bool) {
+	if m.tmux.Session == nil {
+		return domain.TmuxWindow{}, false
+	}
+	for _, window := range m.tmux.Session.Windows {
+		if window.ID == windowID {
+			return window, true
+		}
+	}
+	return domain.TmuxWindow{}, false
 }
 
 func (m agentsModel) restoreCursor(selected agentLine) int {

@@ -243,6 +243,83 @@ func TestAgentsViewBadgesUseMuxplaneColors(t *testing.T) {
 	}
 }
 
+func TestLiveTmuxReplacesCachedCursor(t *testing.T) {
+	model := agentsFixture()
+	if model.placed || model.liveTmux {
+		t.Fatal("a cache preview must not own the cursor")
+	}
+	snapshot := model.tmux
+	for i := range snapshot.Session.Windows {
+		snapshot.Session.Windows[i].Active = snapshot.Session.Windows[i].ID == "@2"
+	}
+	updated, _ := model.Update(tmuxLoadedMsg{snapshot: snapshot})
+	model = updated.(agentsModel)
+	if !model.placed || model.lines[model.cursor].windowID != "@2" {
+		t.Fatalf("cursor window = %s placed = %v, want the live active window", model.lines[model.cursor].windowID, model.placed)
+	}
+}
+
+func TestInitialCursorFollowsProjectThenNearestWindow(t *testing.T) {
+	model := agentsFixture()
+	model.tmux.Session.Windows = append([]domain.TmuxWindow{{
+		ID: "@0", Index: 0, Name: "editor", Active: true, ProjectID: "op",
+		Panes: []domain.TmuxPane{{ID: "%1", CurrentCommand: "nvim"}},
+	}}, model.tmux.Session.Windows...)
+	for i := range model.tmux.Session.Windows {
+		window := &model.tmux.Session.Windows[i]
+		window.Active = window.ID == "@0"
+		if window.ID == "@2" {
+			window.ProjectID = "op"
+		}
+	}
+	model.placed = false
+	model.syncLines()
+	if model.lines[model.cursor].windowID != "@2" {
+		t.Fatalf("same-project cursor = %s, want op", model.lines[model.cursor].windowID)
+	}
+
+	model.tmux.Session.Windows[0].ProjectID = "notes"
+	model.placed = false
+	model.syncLines()
+	if model.lines[model.cursor].windowID != "@1" {
+		t.Fatalf("nearest cursor = %s, want notifier", model.lines[model.cursor].windowID)
+	}
+}
+
+func TestAgentsRefreshKeepsDetailLineAndCount(t *testing.T) {
+	model := agentsFixture()
+	model = pressAgentKeys(model, "gg ")
+	detail := -1
+	for i, line := range model.lines {
+		if line.kind == agentDetailLine {
+			detail = i
+			break
+		}
+	}
+	if detail < 0 {
+		t.Fatal("missing detail line")
+	}
+	model.cursor = detail
+	model.count = 4
+	updated, _ := model.Update(statsLoadedMsg{snapshot: model.stats})
+	model = updated.(agentsModel)
+	if model.cursor != detail || model.lines[model.cursor].kind != agentDetailLine || model.count != 4 {
+		t.Fatalf("cursor = %d kind = %d count = %d", model.cursor, model.lines[model.cursor].kind, model.count)
+	}
+}
+
+func TestAgentsRefreshIgnoresRepeatWhileLoading(t *testing.T) {
+	model := agentsFixture()
+	model.tmuxRefreshing = true
+	model.statsRefreshing = true
+	model.count = 3
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	model = updated.(agentsModel)
+	if cmd != nil || model.count != 3 {
+		t.Fatalf("count = %d cmd = %v, want the in-flight load left alone", model.count, cmd != nil)
+	}
+}
+
 func TestAgentsViewKeepsBadgeWhenNarrow(t *testing.T) {
 	model := agentsFixture()
 	model.width = 24
