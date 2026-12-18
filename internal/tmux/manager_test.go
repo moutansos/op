@@ -1623,19 +1623,40 @@ func newFakeClient() *fakeClient {
 	}
 }
 
-func TestEnsureTreeBindingUsesPrefixTAndRestoresSpace(t *testing.T) {
+func TestEnsureAgentsBindingUsesPrefixAAndRemovesTree(t *testing.T) {
 	client := newFakeClient()
 	client.bindings["prefix:Space"] = "bind-key -T prefix Space switch-client -T op"
-	manager := newManager(ManagerConfig{TreeCommand: "/opt/op tree"}, client, false)
+	client.bindings["prefix:T"] = "bind-key -T prefix T display-popup -E -w 80% -h 80% /opt/op tree"
+	client.bindings["prefix:t"] = "bind-key -T prefix t clock-mode"
+	manager := newManager(ManagerConfig{AgentsCommand: "/opt/op agents"}, client, false)
 
 	if err := manager.ensurePopupBindings(context.Background()); err != nil {
-		t.Fatalf("ensure tree binding: %v", err)
+		t.Fatalf("ensure agents binding: %v", err)
 	}
 	if got := client.bindings["prefix:Space"]; !strings.Contains(got, "next-layout") {
 		t.Fatalf("Space binding = %q, want next-layout", got)
 	}
-	if got := client.bindings["prefix:T"]; !strings.Contains(got, "display-popup -E -w 80% -h 80% /opt/op tree") {
-		t.Fatalf("T binding = %q", got)
+	if got := client.bindings["prefix:A"]; !strings.Contains(got, "display-popup -E -w 90% -h 85% /opt/op agents") {
+		t.Fatalf("A binding = %q", got)
+	}
+	if got := client.bindings["prefix:T"]; got != "" {
+		t.Fatalf("T binding = %q, want the process tree removed", got)
+	}
+	if got := client.bindings["prefix:t"]; !strings.Contains(got, "clock-mode") {
+		t.Fatalf("t binding = %q, want an unrelated binding left alone", got)
+	}
+}
+
+func TestEnsureAgentsBindingLeavesUnrelatedPrefixT(t *testing.T) {
+	client := newFakeClient()
+	client.bindings["prefix:T"] = "bind-key -T prefix T select-pane -U"
+	manager := newManager(ManagerConfig{AgentsCommand: "/opt/op agents"}, client, false)
+
+	if err := manager.ensurePopupBindings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := client.bindings["prefix:T"]; !strings.Contains(got, "select-pane -U") {
+		t.Fatalf("T binding = %q, want an unrelated binding left alone", got)
 	}
 }
 
@@ -2129,6 +2150,14 @@ func (f *fakeClient) BindKey(_ context.Context, table, key string, command ...st
 	f.check("bind-key")
 	if !f.silent["bind-key"] {
 		f.bindings[table+":"+key] = "bind-key -T " + table + " " + key + " " + strings.Join(command, " ")
+	}
+	return nil
+}
+
+func (f *fakeClient) UnbindKey(_ context.Context, table, key string) error {
+	f.check("unbind-key")
+	if !f.silent["unbind-key"] {
+		delete(f.bindings, table+":"+key)
 	}
 	return nil
 }
