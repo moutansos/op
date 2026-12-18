@@ -30,7 +30,7 @@ import (
 
 const (
 	defaultDashboardCommand = "op dashboard"
-	defaultTreeCommand      = "op tree"
+	defaultAgentsCommand    = "op agents"
 	defaultPullRequestCmd   = "op pr"
 	// oneShotGitStatusBudget bounds how long a command without a background
 	// refresher waits on git before showing the last cached state.
@@ -99,7 +99,7 @@ type Dependencies struct {
 type Options struct {
 	EnableRepositoryUpdates bool
 	DashboardCommand        string
-	TreeCommand             string
+	AgentsCommand           string
 	PullRequestCommand      string
 	IssuesCommand           string
 	ProjectPickerCommand    string
@@ -161,9 +161,9 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 	if dashboardCommand == "" {
 		dashboardCommand = defaultDashboardCommand
 	}
-	treeCommand := options.TreeCommand
-	if treeCommand == "" {
-		treeCommand = defaultTreeCommand
+	agentsCommand := options.AgentsCommand
+	if agentsCommand == "" {
+		agentsCommand = defaultAgentsCommand
 	}
 	pullRequestCommand := options.PullRequestCommand
 	if pullRequestCommand == "" {
@@ -176,7 +176,7 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 		Socket:               cfg.Tmux.Socket,
 		StartDirectory:       startDirectory,
 		DashboardCommand:     dashboardCommand,
-		TreeCommand:          treeCommand,
+		AgentsCommand:        agentsCommand,
 		PullRequestCommand:   pullRequestCommand,
 		IssuesCommand:        options.IssuesCommand,
 		ProjectPickerCommand: options.ProjectPickerCommand,

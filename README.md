@@ -141,6 +141,7 @@ Commands:
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
+| `op agents`                                                                   | List agents by status and switch to one. Bound to tmux `prefix` + `A`. See [Agents](#agents).                                                                                                |
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
 | `op issues [--directory DIR]`                                                 | Browse, create, comment on, and close issues in the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `I`. See [Issue Viewer](#issue-viewer).          |
 | `op ci [--directory DIR]`                                                     | Browse recent CI runs, read job logs, and start workflows or pipelines for the checkout containing `DIR` (default: the working directory). See [CI Runs](#ci-runs). |
@@ -266,6 +267,31 @@ and then that project's action menu, without offering another project switch.
 Create, clone, and worktree forms open their result using the configured default profile. The clone
 screen stays visible until the repository is ready to open.
 
+## Agents
+
+`op agents`, or `prefix` + `A` (`ctrl+b A` with tmux's default prefix), opens a popup listing the
+coding agents in the managed session. Projects start folded. A row names the window and either the
+agent or how many agents it holds, with a status badge on the right. Anything waiting sorts above
+work in progress, then idle, unknown, and exited panes. The popup uses the same badges and colors as
+muxplane's agents list:
+
+| Badge | Meaning |
+| ----- | ------- |
+| `● N waiting` | The project has N agents blocked on you. |
+| `● input` | The agent is waiting for you to type. |
+| `△ permission` | The agent is blocked on a permission prompt. |
+| `▲ approve` | The agent is blocked on a confirmation. |
+| `◐ working` | The agent is producing output. |
+| `◔ starting` | The agent was just observed. |
+| `○ idle` | The agent has been quiet. |
+| `? unknown` | The pane could not be classified. |
+| `× exited` | The pane is dead. |
+
+The gutter is vim-style relative numbers. `j`/`k` move and wrap, `3j` jumps three rows, `gg` and `G`
+go to the top and bottom, and `12G` goes to row 12. `esc` cancels a count or a pending `g`. `space`
+expands or collapses the project under the cursor. `enter` switches to that agent, or to the
+highest-priority agent when the project is folded. `r` refreshes and `q` closes.
+
 ## CI Runs
 
 Run `op ci` in a checkout or choose `ci` in a project's action menu to see up to 50 recent runs
@@ -344,7 +370,7 @@ window of a project or agent session shows that checkout's pull requests. op use
 when that is a repository, then the working directory, then the project window's checkout. tmux
 starts the popup in your home directory when it cannot enter the pane path, and an agent session can
 be in a repository while the process working directory is not. `op` installs the binding
-on the tmux server when it reconciles the managed session, next to the `prefix` + `T` process tree.
+on the tmux server when it reconciles the managed session, next to the `prefix` + `A` agents list.
 If `op pr` fails before it starts, the popup stays open to show the error.
 
 The viewer lists the repository's open pull requests with their check results, branches, author,
@@ -612,7 +638,8 @@ over legacy aliases.
 ### Agent Detection
 
 The dashboard tmux tree reports whether an interactive agent in a pane is working or is blocked
-waiting on you.
+waiting on you. `prefix` + `A` opens the same statuses as a selectable list; see [Agents](#agents).
+`prefix` + `T` no longer opens a process tree.
 
 This cannot be answered from process state. Agents such as opencode and Claude Code multiplex
 terminal input and network sockets through a single event loop, so a process blocked on a keystroke

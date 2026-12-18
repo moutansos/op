@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestSnapshotCacheRoundTripAndFreshness(t *testing.T) {
 	}
 }
 
-func TestTreeModelStartsFromCachedAgentState(t *testing.T) {
+func TestAgentsModelStartsFromCachedAgentState(t *testing.T) {
 	now := time.Now()
 	path := filepath.Join(t.TempDir(), "snapshot.json")
 	snapshot := cachedDashboardSnapshot{
@@ -49,18 +50,18 @@ func TestTreeModelStartsFromCachedAgentState(t *testing.T) {
 			Name: "code", Windows: []domain.TmuxWindow{{Panes: []domain.TmuxPane{{ID: "%7"}}}},
 		}},
 		Stats: domain.StatsSnapshot{CapturedAt: now, Agents: []domain.PaneAgentState{{
-			PaneID: "%7", Activity: domain.AgentActivityAwaitingInput, QuietSeconds: 12,
+			PaneID: "%7", AgentName: "claude", Activity: domain.AgentActivityAwaitingInput, QuietSeconds: 12,
 		}}},
 	}
 	if err := writeSnapshotCache(path, snapshot); err != nil {
 		t.Fatalf("write cache: %v", err)
 	}
-	model := newTreeModel(t.Context(), &fakeService{}, Options{SnapshotCachePath: path})
+	model := newAgentsModel(t.Context(), &fakeService{}, Options{SnapshotCachePath: path})
 	if !model.haveTmux || !model.haveStats {
-		t.Fatal("tree model did not hydrate cached snapshots")
+		t.Fatal("agents model did not hydrate cached snapshots")
 	}
-	if badge, _ := agentBadge(model.stats.Agents[0]); badge != "● input 12s" {
-		t.Fatalf("cached badge = %q", badge)
+	if !strings.Contains(model.View(), "● 1 waiting") {
+		t.Fatalf("cached agents view:\n%s", model.View())
 	}
 }
 

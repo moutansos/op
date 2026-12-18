@@ -144,7 +144,7 @@ type testRuntime struct {
 	appOptions              app.Options
 	lookup                  map[string]string
 	tuiCalls                int
-	treeTUICalls            int
+	agentsTUICalls          int
 	prTUICalls              int
 	prDirectory             string
 	issueDirectory          string
@@ -230,8 +230,8 @@ func (r *testRuntime) options() Options {
 			r.tuiOptions = options
 			return nil
 		},
-		RunTreeTUI: func(_ context.Context, _ domain.Service, options tui.Options) error {
-			r.treeTUICalls++
+		RunAgentsTUI: func(_ context.Context, _ domain.Service, options tui.Options) error {
+			r.agentsTUICalls++
 			r.tuiOptions = options
 			return nil
 		},
@@ -877,16 +877,19 @@ func TestDashboardUsesConfigOptionsWithoutAttaching(t *testing.T) {
 	}
 }
 
-func TestTreeRunsFocusedTUI(t *testing.T) {
+func TestAgentsRunsFocusedTUI(t *testing.T) {
 	runtime := newTestRuntime()
-	if code := Run(context.Background(), []string{"tree"}, runtime.options()); code != 0 {
+	if code := Run(context.Background(), []string{"agents"}, runtime.options()); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
 	}
-	if runtime.treeTUICalls != 1 || runtime.tuiCalls != 0 {
-		t.Fatalf("tree TUI calls = %d, dashboard TUI calls = %d", runtime.treeTUICalls, runtime.tuiCalls)
+	if runtime.agentsTUICalls != 1 || runtime.tuiCalls != 0 {
+		t.Fatalf("agents TUI calls = %d, dashboard TUI calls = %d", runtime.agentsTUICalls, runtime.tuiCalls)
 	}
-	if runtime.appOptions.TreeCommand != "/opt/op --config /config/config.json tree" {
-		t.Fatalf("tree command = %q", runtime.appOptions.TreeCommand)
+	if runtime.appOptions.AgentsCommand != "/opt/op --config /config/config.json agents" {
+		t.Fatalf("agents command = %q", runtime.appOptions.AgentsCommand)
+	}
+	if code := Run(context.Background(), []string{"tree"}, runtime.options()); code != 2 {
+		t.Fatalf("tree exit code = %d, want 2", code)
 	}
 }
 
@@ -981,7 +984,7 @@ func TestPullRequestsAcceptDirectoryFlag(t *testing.T) {
 
 func TestPopupCommandsCarryConfigPath(t *testing.T) {
 	runtime := newTestRuntime()
-	if code := Run(context.Background(), []string{"tree"}, runtime.options()); code != 0 {
+	if code := Run(context.Background(), []string{"agents"}, runtime.options()); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, runtime.stderr.String())
 	}
 	if runtime.appOptions.PullRequestCommand != "/opt/op --config /config/config.json pr" {

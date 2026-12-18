@@ -62,8 +62,8 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "dashboard":
 		return r.runDashboard(ctx, args[1:])
-	case "tree":
-		return r.runTree(ctx, args[1:])
+	case "agents":
+		return r.runAgents(ctx, args[1:])
 	case "pr", issuesID, ciID:
 		return r.runCheckoutViewer(ctx, args[0], args[1:])
 	case "serve":
@@ -317,20 +317,20 @@ func refreshGitStatusInBackground(ctx context.Context, service Service) {
 	}
 }
 
-func (r *runner) runTree(ctx context.Context, args []string) error {
-	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op tree") }
-	positionals, err := parseFlags("tree", args, nil, usage, func(*flag.FlagSet) {})
+func (r *runner) runAgents(ctx context.Context, args []string) error {
+	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op agents") }
+	positionals, err := parseFlags("agents", args, nil, usage, func(*flag.FlagSet) {})
 	if err != nil {
 		return err
 	}
 	if len(positionals) != 0 {
-		return usageError("tree accepts no arguments")
+		return usageError("agents accepts no arguments")
 	}
 	service, err := r.getService(ctx, "tmux")
 	if err != nil {
 		return err
 	}
-	return r.options.RunTreeTUI(ctx, service, tui.Options{
+	return r.options.RunAgentsTUI(ctx, service, tui.Options{
 		TmuxRefreshInterval:  r.config.Stats.TmuxRefreshInterval.Duration,
 		StatsRefreshInterval: r.config.Stats.RefreshInterval.Duration,
 		SnapshotCachePath:    r.snapshotCachePath(),

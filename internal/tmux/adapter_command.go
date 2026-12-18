@@ -471,6 +471,11 @@ func (c *commandClient) BindKey(ctx context.Context, table, key string, command 
 	return err
 }
 
+func (c *commandClient) UnbindKey(ctx context.Context, table, key string) error {
+	_, err := c.raw.runMutation(ctx, "unbind-key", "-T", table, key)
+	return err
+}
+
 func (c *commandClient) KeyBinding(ctx context.Context, table, key string) (string, bool, error) {
 	// tmux 3.7/3.7b accepts `list-keys -T table key` but prints nothing for a
 	// matching binding (exit 0, empty stdout). Query by key and select the table.

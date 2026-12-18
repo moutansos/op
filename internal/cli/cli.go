@@ -47,17 +47,17 @@ type HTTPClient interface {
 }
 
 type Options struct {
-	Stdin      io.Reader
-	Stdout     io.Writer
-	Stderr     io.Writer
-	LookupEnv  func(string) string
-	Executable func() (string, error)
-	LookPath   func(string) (string, error)
-	ReadFile   func(string) ([]byte, error)
-	LoadConfig func(string) (config.LoadResult, error)
-	NewService func(context.Context, config.Config, app.Options) (Service, error)
-	RunTUI     func(context.Context, domain.Service, tui.Options) error
-	RunTreeTUI func(context.Context, domain.Service, tui.Options) error
+	Stdin        io.Reader
+	Stdout       io.Writer
+	Stderr       io.Writer
+	LookupEnv    func(string) string
+	Executable   func() (string, error)
+	LookPath     func(string) (string, error)
+	ReadFile     func(string) ([]byte, error)
+	LoadConfig   func(string) (config.LoadResult, error)
+	NewService   func(context.Context, config.Config, app.Options) (Service, error)
+	RunTUI       func(context.Context, domain.Service, tui.Options) error
+	RunAgentsTUI func(context.Context, domain.Service, tui.Options) error
 	// RunPullRequestTUI and NewPullRequestService back op pr.
 	RunPullRequestTUI     func(context.Context, tui.PullRequestService) error
 	NewPullRequestService func(directory string) tui.PullRequestService
@@ -207,8 +207,8 @@ func withDefaults(options Options) Options {
 	if options.RunTUI == nil {
 		options.RunTUI = tui.Run
 	}
-	if options.RunTreeTUI == nil {
-		options.RunTreeTUI = tui.RunTree
+	if options.RunAgentsTUI == nil {
+		options.RunAgentsTUI = tui.RunAgents
 	}
 	if options.RunPullRequestTUI == nil {
 		options.RunPullRequestTUI = tui.RunPullRequests
@@ -320,7 +320,7 @@ func (r *runner) getService(ctx context.Context, dependencies ...string) (Servic
 	service, err := r.options.NewService(ctx, r.config, app.Options{
 		EnableRepositoryUpdates: !r.globals.noRepoUpdate,
 		DashboardCommand:        strings.Join(append(slices.Clone(baseArgs), "dashboard"), " "),
-		TreeCommand:             strings.Join(append(slices.Clone(baseArgs), "tree"), " "),
+		AgentsCommand:           strings.Join(append(slices.Clone(baseArgs), "agents"), " "),
 		PullRequestCommand:      strings.Join(append(slices.Clone(baseArgs), "pr"), " "),
 		IssuesCommand:           strings.Join(append(slices.Clone(baseArgs), issuesID), " "),
 		ProjectPickerCommand:    strings.Join(append(slices.Clone(baseArgs), "projects", "--select"), " "),
@@ -439,7 +439,7 @@ func writeRootHelp(writer io.Writer) {
 
 Commands:
   dashboard                         Run the dashboard in the current pane
-  tree                              Select a pane from the managed process tree
+  agents                            Show agent status and switch to one
   pr [--directory DIR]              View and merge the pull requests of a checkout
   issues [--directory DIR]          Browse, create, comment on, and close issues
   ci [--directory DIR]              Browse CI runs and start workflows or pipelines

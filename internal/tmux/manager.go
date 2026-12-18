@@ -48,7 +48,8 @@ type ManagerConfig struct {
 	Socket           string
 	StartDirectory   string
 	DashboardCommand string
-	TreeCommand      string
+	// AgentsCommand runs in the prefix+A popup.
+	AgentsCommand string
 	// PullRequestCommand runs in the prefix+R popup from the focused pane's
 	// directory, falling back to the project checkout when that is not a repository.
 	PullRequestCommand string
@@ -129,8 +130,8 @@ func newManager(config ManagerConfig, client tmuxClient, bootstrapped bool) *Man
 	if config.Error == nil {
 		config.Error = os.Stderr
 	}
-	if config.TreeCommand == "" {
-		config.TreeCommand = "op tree"
+	if config.AgentsCommand == "" {
+		config.AgentsCommand = "op agents"
 	}
 	if config.PullRequestCommand == "" {
 		config.PullRequestCommand = "op pr"
@@ -1176,6 +1177,30 @@ func (m *Manager) enableFocusEvents(ctx context.Context) error {
 	return nil
 }
 
+// removeTreeBinding drops the prefix+T process tree popup from earlier op
+// versions. A prefix+T binding that is not that popup is left alone.
+func (m *Manager) removeTreeBinding(ctx context.Context) error {
+	current, exists, err := m.client.KeyBinding(ctx, "prefix", "T")
+	if err != nil {
+		return m.failure("tmux.ensure_main_session", "read legacy tree key binding", err)
+	}
+	if !exists || !launchesTreePopup(current) {
+		return nil
+	}
+	if err := m.client.UnbindKey(ctx, "prefix", "T"); err != nil {
+		return m.failure("tmux.ensure_main_session", "remove process tree key binding", err)
+	}
+	current, exists, err = m.client.KeyBinding(ctx, "prefix", "T")
+	if err != nil || exists {
+		return m.verification("tmux.ensure_main_session", "process tree key binding removal was not observable", err)
+	}
+	return nil
+}
+
+func launchesTreePopup(binding string) bool {
+	return strings.Contains(binding, "display-popup") && strings.Contains(binding, " tree")
+}
+
 func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 	// Restore tmux's default Space behavior if an earlier op version replaced it.
 	current, exists, err := m.client.KeyBinding(ctx, "prefix", "Space")
@@ -1186,6 +1211,9 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		if err := m.client.BindKey(ctx, "prefix", "Space", "next-layout"); err != nil {
 			return m.failure("tmux.ensure_main_session", "restore layout key binding", err)
 		}
+	}
+	if err := m.removeTreeBinding(ctx); err != nil {
+		return err
 	}
 
 	projectPopup := panePopupCommand(m.config.ProjectPickerCommand)
@@ -1204,7 +1232,7 @@ func (m *Manager) ensurePopupBindings(ctx context.Context) error {
 		}
 	}
 	bindings := []popupBinding{
-		{table: "prefix", key: "T", command: []string{"display-popup", "-E", "-w", "80%", "-h", "80%", m.config.TreeCommand}, contains: append([]string{"display-popup"}, listKeysFragments(m.config.TreeCommand)...)},
+		{table: "prefix", key: "A", command: []string{"display-popup", "-E", "-w", "90%", "-h", "85%", m.config.AgentsCommand}, contains: append([]string{"display-popup", "90%", "85%"}, listKeysFragments(m.config.AgentsCommand)...)},
 		checkoutPopup("R", m.config.PullRequestCommand),
 		checkoutPopup("I", m.config.IssuesCommand),
 		{table: "prefix", key: "P", command: []string{"run-shell", "-C", projectPopup}, contains: append([]string{"run-shell -C"}, listKeysFragments(projectPopup)...)},

@@ -72,6 +72,7 @@ type tmuxClient interface {
 	SetServerOption(context.Context, string, string) error
 	ServerOption(context.Context, string) (string, bool, error)
 	BindKey(context.Context, string, string, ...string) error
+	UnbindKey(context.Context, string, string) error
 	KeyBinding(context.Context, string, string) (string, bool, error)
 	SessionOption(context.Context, string, string) (string, bool, error)
 	GlobalEnvironment(context.Context, string) (string, bool, error)
