@@ -23,32 +23,23 @@ type engineCounter struct{ busy, total, capacity uint64 }
 
 func (prev *intelCounters) sample(proc string, now time.Time, nodes map[string]string, cards map[string]*domain.GPUStats) {
 	next := intelCounters{at: now, engines: make(map[intelEngine]engineCounter)}
-	if len(nodes) != 0 {
-		processes, _ := os.ReadDir(proc)
-		for _, pid := range processes {
-			if _, err := strconv.Atoi(pid.Name()); err != nil {
-				continue
-			}
-			dir := filepath.Join(proc, pid.Name())
-			fds, _ := os.ReadDir(filepath.Join(dir, "fd"))
-			for _, fd := range fds {
-				target, err := os.Readlink(filepath.Join(dir, "fd", fd.Name()))
-				if err != nil || !strings.HasPrefix(target, "/dev/dri/") {
-					continue
-				}
-				id := nodes[filepath.Base(target)]
-				if id != "" && cards[id].UtilizationPercent == nil {
-					next.readClient(id, gpuFile(dir, "fdinfo/"+fd.Name()))
-				}
-			}
-		}
+	if len(nodes) == 0 || !next.scanClients(proc, nodes, time.Now().Add(100*time.Millisecond)) {
+		*prev = intelCounters{}
+		return
 	}
 	// Sum client shares of each engine class and report the busiest class.
 	type engineClass struct{ device, class string }
 	usage := map[engineClass]float64{}
 	for key, c := range next.engines {
 		old, ok := prev.engines[key]
-		if !ok || c.busy < old.busy || c.capacity != old.capacity {
+		if !ok || c.capacity != old.capacity {
+			continue
+		}
+		// DRM counters may temporarily regress. Keep the high-water mark
+		// so that recovery does not count the same work a second time.
+		if c.busy < old.busy {
+			c.busy = old.busy
+			next.engines[key] = c
 			continue
 		}
 		var elapsed uint64
@@ -69,6 +60,48 @@ func (prev *intelCounters) sample(proc string, now time.Time, nodes map[string]s
 		}
 	}
 	*prev = next
+}
+
+// Walk in batches so a process with many descriptors cannot monopolize the
+// sampler. Discard incomplete scans instead of reporting a misleading zero.
+func (s *intelCounters) scanClients(proc string, nodes map[string]string, deadline time.Time) bool {
+	return scanNames(proc, deadline, func(pid string) bool {
+		if _, err := strconv.Atoi(pid); err != nil {
+			return true
+		}
+		dir := filepath.Join(proc, pid)
+		return scanNames(filepath.Join(dir, "fd"), deadline, func(fd string) bool {
+			target, err := os.Readlink(filepath.Join(dir, "fd", fd))
+			if err == nil && strings.HasPrefix(target, "/dev/dri/") {
+				device := nodes[filepath.Base(target)]
+				// Xe can resume the GPU while generating fdinfo.
+				if device != "" && !gpuSuspended(device) {
+					s.readClient(filepath.Base(device), gpuFile(dir, "fdinfo/"+fd))
+				}
+			}
+			return true
+		})
+	})
+}
+
+func scanNames(dir string, deadline time.Time, visit func(string) bool) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return true // A process may be inaccessible or have exited.
+	}
+	defer f.Close()
+	for time.Now().Before(deadline) {
+		names, err := f.Readdirnames(128)
+		for _, name := range names {
+			if !visit(name) {
+				return false
+			}
+		}
+		if err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *intelCounters) readClient(id, info string) {

@@ -21,6 +21,15 @@ type GPUStats struct {
 	PowerWatts           *float64  `json:"powerWatts,omitempty"`
 }
 
+// FreshGPUs expires the whole batch, including during a failed host refresh.
+// All devices in a Linux probe share the same capture time.
+func FreshGPUs(gpus []GPUStats, now time.Time) []GPUStats {
+	if len(gpus) == 0 || now.Sub(gpus[0].CapturedAt) > 15*time.Second {
+		return nil
+	}
+	return gpus
+}
+
 func CloneGPUs(gpus []GPUStats) []GPUStats {
 	result := slices.Clone(gpus)
 	for i := range result {

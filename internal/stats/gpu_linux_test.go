@@ -129,6 +129,31 @@ func TestIntelClientDeltas(t *testing.T) {
 	if *cards[nodes["card0"]].UtilizationPercent != 20 || *cards[nodes["renderD129"]].UtilizationPercent != 25 {
 		t.Fatal("incorrect engine deltas")
 	}
+	for _, g := range cards {
+		g.UtilizationPercent = nil
+	}
+	write("0", "30", "300")
+	counters.sample(proc, now.Add(2*time.Second), nodes, cards)
+	write("100000000", "60", "400")
+	counters.sample(proc, now.Add(3*time.Second), nodes, cards)
+	for _, g := range cards {
+		if g.UtilizationPercent == nil || *g.UtilizationPercent != 0 {
+			t.Fatal("double-counted work after counter regression")
+		}
+	}
+	// The card can suspend after DRM discovery but before fdinfo is read.
+	device := t.TempDir() + "/" + nodes["renderD129"]
+	gpuFixture(t, device+"/power/runtime_status", "suspended")
+	nodes["renderD129"] = device
+	counters.sample(proc, now.Add(4*time.Second), nodes, cards)
+	for key := range counters.engines {
+		if key.device == filepath.Base(device) {
+			t.Fatal("sampled suspended Xe device")
+		}
+	}
+	if counters.scanClients(proc, nodes, time.Now().Add(-time.Second)) {
+		t.Fatal("ignored expired scan budget")
+	}
 }
 
 func TestGPUProbeDoesNotBlockOrRetainStaleSamples(t *testing.T) {

@@ -46,7 +46,7 @@ func (s *linuxGPUs) collect() []domain.GPUStats {
 	now := time.Now()
 	cards := make(map[string]*domain.GPUStats)
 	intelNodes := make(map[string]string)
-	var hasNVIDIA, sleepingNVIDIA bool
+	var nvidiaDirs []string
 	add := func(path, node string) {
 		dir, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -56,9 +56,9 @@ func (s *linuxGPUs) collect() []domain.GPUStats {
 		if id == "" {
 			return
 		}
-		if cards[id] != nil {
-			if cards[id].Vendor == "Intel" && !gpuSuspended(dir) {
-				intelNodes[node] = id
+		if g := cards[id]; g != nil {
+			if g.Vendor == "Intel" && g.UtilizationPercent == nil && !gpuSuspended(dir) {
+				intelNodes[node] = dir
 			}
 			return
 		}
@@ -69,8 +69,7 @@ func (s *linuxGPUs) collect() []domain.GPUStats {
 		cards[id] = g
 		g.Model = s.model(dir, vendor, device)
 		if name == "NVIDIA" {
-			hasNVIDIA = true
-			sleepingNVIDIA = sleepingNVIDIA || gpuSuspended(dir)
+			nvidiaDirs = append(nvidiaDirs, dir)
 			return
 		}
 		if gpuSuspended(dir) {
@@ -82,8 +81,8 @@ func (s *linuxGPUs) collect() []domain.GPUStats {
 			g.DedicatedMemoryUsed = gpuBytes(gpuFile(dir, "mem_info_vram_used"), 1)
 			g.DedicatedMemoryTotal = gpuBytes(gpuFile(dir, "mem_info_vram_total"), 1)
 		}
-		if name == "Intel" {
-			intelNodes[node] = id
+		if name == "Intel" && g.UtilizationPercent == nil {
+			intelNodes[node] = dir
 		}
 	}
 	drm := filepath.Join(s.sys, "class/drm")
@@ -103,7 +102,7 @@ func (s *linuxGPUs) collect() []domain.GPUStats {
 		}
 	}
 	s.intel.sample(s.proc, now, intelNodes, cards)
-	if hasNVIDIA && !sleepingNVIDIA {
+	if len(nvidiaDirs) > 0 && !slices.ContainsFunc(nvidiaDirs, gpuSuspended) {
 		mergeNVIDIA(cards, s.nvidia(), now)
 	}
 	var result []domain.GPUStats

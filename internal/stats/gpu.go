@@ -36,8 +36,5 @@ func (s *gpuSampler) receive() {
 
 func (s *gpuSampler) latest(now time.Time) []domain.GPUStats {
 	s.receive()
-	if len(s.last) == 0 || now.Sub(s.last[0].CapturedAt) > 15*time.Second {
-		return nil
-	}
-	return domain.CloneGPUs(s.last)
+	return domain.CloneGPUs(domain.FreshGPUs(s.last, now))
 }

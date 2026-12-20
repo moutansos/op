@@ -348,6 +348,7 @@ func (t *Tracker) refreshLocked(now time.Time) {
 	freshness(&t.snapshot.Tmux, now, t.options.StaleAfter)
 	freshness(&t.snapshot.Agents, now, t.options.StaleAfter)
 	freshness(&t.snapshot.Host, now, t.options.StaleAfter)
+	t.snapshot.Host.Data.GPUs = domain.FreshGPUs(t.snapshot.Host.Data.GPUs, now)
 	agents := make([]Agent, 0, len(t.paneAgents)+len(t.native))
 	for _, a := range t.paneAgents {
 		a.Stale = t.snapshot.Agents.Stale

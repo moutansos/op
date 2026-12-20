@@ -50,7 +50,7 @@ func tracker(t *testing.T, f domain.Service, opts Options) *Tracker {
 
 func TestSamplingRetainsFailuresAndRemovesOnSuccess(t *testing.T) {
 	f := &fakeService{projects: []domain.Project{{ID: "repo", Path: t.TempDir()}}}
-	f.stats.Host.GPUs = []domain.GPUStats{{Model: "GPU", PowerWatts: new(float64)}}
+	f.stats.Host.GPUs = []domain.GPUStats{{Model: "GPU", CapturedAt: time.Now(), PowerWatts: new(float64)}}
 	f.tmux.Session = &domain.TmuxSession{ID: "$1", Windows: []domain.TmuxWindow{
 		{ID: "@1", ProjectID: "repo", Profile: "dev", Panes: []domain.TmuxPane{{ID: "%1"}}},
 		{ID: "@2", ProjectID: "repo", Profile: "review", Panes: []domain.TmuxPane{{ID: "%2"}}},
@@ -97,6 +97,20 @@ func TestSamplingRetainsFailuresAndRemovesOnSuccess(t *testing.T) {
 	}
 	if s.Revision <= 1 {
 		t.Fatal("revision did not advance")
+	}
+}
+
+func TestExpiredGPUsDuringHostFailure(t *testing.T) {
+	f := &fakeService{}
+	f.stats.Host.MemoryTotal = 123
+	f.stats.Host.GPUs = []domain.GPUStats{{CapturedAt: time.Now()}}
+	x := tracker(t, f, Options{})
+	x.sample(context.Background())
+	f.statsErr = errors.New("unavailable")
+	x.sample(context.Background())
+	x.refreshLocked(time.Now().Add(time.Minute))
+	if h := x.Snapshot().Host; !h.Stale || h.Data.MemoryTotal != 123 || len(h.Data.GPUs) != 0 {
+		t.Fatalf("stale host: %+v", h)
 	}
 }
 
