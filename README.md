@@ -1031,6 +1031,20 @@ conflicts.
 `host.diskUsed` and `host.diskTotal`. A zero total means disk usage is unavailable.
 Under WSL this measures the Linux filesystem inside the distribution.
 
+On Linux, `host.gpus` lists physical GPUs by PCI address (`deviceId`), with
+`vendor`, `model` and an independent `capturedAt`. Each reading is optional:
+`utilizationPercent`, `dedicatedMemoryUsed` and `dedicatedMemoryTotal` (bytes),
+`temperatureC` and `powerWatts`. Zero is a reading. Shared memory, when reported,
+uses separate `sharedMemoryUsed` and `sharedMemoryTotal` byte counts.
+
+GPU sampling runs asynchronously, so the first response may omit the list.
+Samples expire after 15 seconds. AMD counters come from amdgpu and hwmon.
+Intel i915/Xe usage estimates the busiest engine class across DRM clients op
+can inspect in `/proc`, starting with the second sample. Restricted permissions
+can limit coverage. NVIDIA counters require `nvidia-smi`; the two-second query
+is skipped if any NVIDIA card is suspended to avoid waking it. Suspended cards
+can still appear with their identity alone.
+
 Runtime API documentation:
 
 - OpenAPI JSON: `http://127.0.0.1:8787/openapi.json` or `/v1/openapi.json`.

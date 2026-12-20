@@ -391,6 +391,7 @@ func (t *Tracker) Snapshot() Snapshot {
 	defer t.mu.Unlock()
 	t.refreshLocked(time.Now())
 	copy := t.snapshot
+	copy.Host.Data.GPUs = domain.CloneGPUs(copy.Host.Data.GPUs)
 	copy.Projects.Data = append([]Project{}, copy.Projects.Data...)
 	for i := range copy.Projects.Data {
 		copy.Projects.Data[i].Tags = append([]string(nil), copy.Projects.Data[i].Tags...)

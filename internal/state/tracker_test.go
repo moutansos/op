@@ -50,6 +50,7 @@ func tracker(t *testing.T, f domain.Service, opts Options) *Tracker {
 
 func TestSamplingRetainsFailuresAndRemovesOnSuccess(t *testing.T) {
 	f := &fakeService{projects: []domain.Project{{ID: "repo", Path: t.TempDir()}}}
+	f.stats.Host.GPUs = []domain.GPUStats{{Model: "GPU", PowerWatts: new(float64)}}
 	f.tmux.Session = &domain.TmuxSession{ID: "$1", Windows: []domain.TmuxWindow{
 		{ID: "@1", ProjectID: "repo", Profile: "dev", Panes: []domain.TmuxPane{{ID: "%1"}}},
 		{ID: "@2", ProjectID: "repo", Profile: "review", Panes: []domain.TmuxPane{{ID: "%2"}}},
@@ -58,6 +59,11 @@ func TestSamplingRetainsFailuresAndRemovesOnSuccess(t *testing.T) {
 	x := tracker(t, f, Options{})
 	x.sample(context.Background())
 	s := x.Snapshot()
+	s.Host.Data.GPUs[0].Model = "changed"
+	*s.Host.Data.GPUs[0].PowerWatts = 42
+	if gpu := x.Snapshot().Host.Data.GPUs[0]; gpu.Model != "GPU" || *gpu.PowerWatts != 0 {
+		t.Fatal("snapshot aliases GPU readings")
+	}
 	if len(s.Tmux.Data) != 2 || s.Tmux.Data[0].Profile != "dev" || s.Tmux.Data[1].Profile != "review" {
 		t.Fatalf("windows: %+v", s.Tmux)
 	}
