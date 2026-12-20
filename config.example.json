@@ -59,6 +59,10 @@
     "ingest": {
       "enabled": false
     },
+    "muxplane": {
+      "url": "https://muxplane.example",
+      "machine": "dev-machine"
+    },
     "providers": [
       {
         "type": "discord",

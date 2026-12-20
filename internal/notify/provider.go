@@ -16,14 +16,16 @@ type Provider interface {
 }
 
 type ProviderConfig struct {
-	Type       string
-	WebhookURL string
-	URL        string
-	Method     string
-	Headers    map[string]string
-	Token      string
-	MaxHops    int
-	Timeout    time.Duration
+	Type            string
+	WebhookURL      string
+	URL             string
+	Method          string
+	Headers         map[string]string
+	Token           string
+	MaxHops         int
+	Timeout         time.Duration
+	MuxplaneURL     string
+	MuxplaneMachine string
 }
 
 func NewProviders(configs []ProviderConfig, client *http.Client) ([]Provider, error) {
@@ -44,11 +46,12 @@ func NewProviders(configs []ProviderConfig, client *http.Client) ([]Provider, er
 }
 
 func newProvider(config ProviderConfig, client *http.Client) (Provider, error) {
+	links := muxplaneLinks{url: strings.TrimSpace(config.MuxplaneURL), machine: strings.TrimSpace(config.MuxplaneMachine)}
 	switch config.Type {
 	case "discord":
-		return &discordProvider{client: client, webhookURL: config.WebhookURL}, nil
+		return &discordProvider{client: client, webhookURL: config.WebhookURL, links: links}, nil
 	case "msteams":
-		return &teamsProvider{client: client, webhookURL: config.WebhookURL}, nil
+		return &teamsProvider{client: client, webhookURL: config.WebhookURL, links: links}, nil
 	case "webhook":
 		method := strings.ToUpper(strings.TrimSpace(config.Method))
 		if method == "" {

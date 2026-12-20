@@ -508,6 +508,7 @@ func TestMigrateReadsNotificationsBlock(t *testing.T) {
 			"opencode":{"baseUrl":"http://127.0.0.1:4096","desktopBaseUrl":"https://oc.example"},
 			"opencode2":{"enabled":true,"desktopBaseUrl":"https://oc2.example","serverUrl":"https://oc2-public.example","windowsHost":true},
 			"ingest":{"enabled":true},
+			"muxplane":{"url":"https://mx.example","machine":"dev-machine"},
 			"providers":[{"type":"discord","enabled":true,"webhookUrl":"https://discord.com/api/webhooks/x"}]
 		}
 	}`
@@ -529,6 +530,9 @@ func TestMigrateReadsNotificationsBlock(t *testing.T) {
 	}
 	if len(config.Notifications.Providers) != 1 || config.Notifications.Providers[0].Type != "discord" {
 		t.Fatalf("providers = %#v", config.Notifications.Providers)
+	}
+	if config.Notifications.Muxplane.URL != "https://mx.example" || config.Notifications.Muxplane.Machine != "dev-machine" {
+		t.Fatalf("muxplane = %#v", config.Notifications.Muxplane)
 	}
 }
 
@@ -571,12 +575,39 @@ func TestValidateRejectsBadNotificationConfiguration(t *testing.T) {
 			c.Notifications.Ingest.Enabled = true
 			c.Notifications.Providers = []NotificationProviderConfig{{Type: "discord", Enabled: true}}
 		},
+		"muxplane url only": func(c *Config) {
+			c.Notifications.Enabled = true
+			c.Notifications.Ingest.Enabled = true
+			c.Notifications.Muxplane.URL = "https://mx.example"
+		},
+		"muxplane with a path": func(c *Config) {
+			c.Notifications.Enabled = true
+			c.Notifications.Ingest.Enabled = true
+			c.Notifications.Muxplane.URL = "https://mx.example/dashboard"
+			c.Notifications.Muxplane.Machine = "dev"
+		},
+		"muxplane bad machine": func(c *Config) {
+			c.Notifications.Enabled = true
+			c.Notifications.Ingest.Enabled = true
+			c.Notifications.Muxplane.URL = "https://mx.example"
+			c.Notifications.Muxplane.Machine = "dev machine"
+		},
 	} {
 		config := validConfig(t)
 		mutate(&config)
 		if err := Validate(config); err == nil || !domain.IsCode(err, domain.ErrorCodeConfig) {
 			t.Fatalf("Validate() with %s error = %v, want a config error", name, err)
 		}
+	}
+}
+
+func TestValidateAcceptsMuxplaneLinks(t *testing.T) {
+	config := validConfig(t)
+	config.Notifications.Enabled = true
+	config.Notifications.Ingest.Enabled = true
+	config.Notifications.Muxplane = NotificationsMuxplaneConfig{URL: "https://mx.example/", Machine: "kubernetes:muxplane:dev"}
+	if err := Validate(config); err != nil {
+		t.Fatal(err)
 	}
 }
 

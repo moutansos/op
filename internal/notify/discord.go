@@ -19,6 +19,7 @@ var harnessAvatarURL = map[Source]string{
 type discordProvider struct {
 	client     *http.Client
 	webhookURL string
+	links      muxplaneLinks
 }
 
 func (p *discordProvider) Type() string { return "discord" }
@@ -65,27 +66,19 @@ func (p *discordProvider) Send(ctx context.Context, notification Notification) e
 		"timestamp": notification.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 		"footer":    map[string]any{"text": footer},
 	}
+	links := sessionCardLinks(notification, source, p.links)
 	if notification.DesktopURL != "" {
 		embed["url"] = notification.DesktopURL
+	} else if tmux := cardLinkURL(links, "Open in tmux"); tmux != "" {
+		embed["url"] = tmux
 	}
 	body := map[string]any{
 		"username":   identity,
 		"avatar_url": harnessAvatarURL[source],
 		"embeds":     []any{embed},
 	}
-	if notification.DesktopURL != "" {
-		label := "Open session"
-		if source == SourceOpenCode || source == SourceOpenCode2 {
-			label = "Open in OpenCode Desktop"
-		}
-		body["components"] = []any{
-			map[string]any{
-				"type": 1,
-				"components": []any{
-					map[string]any{"type": 2, "style": 5, "label": label, "url": notification.DesktopURL},
-				},
-			},
-		}
+	if buttons := discordLinkButtons(links); buttons != nil {
+		body["components"] = buttons
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

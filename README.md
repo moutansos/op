@@ -540,6 +540,10 @@ The canonical file is JSON:
     "ingest": {
       "enabled": false
     },
+    "muxplane": {
+      "url": "",
+      "machine": ""
+    },
     "providers": []
   },
   "server": {
@@ -744,6 +748,16 @@ inside 15 seconds are dropped as well. Grok session titles are read from
 `$GROK_HOME/sessions/<cwd>/<sessionId>/summary.json` (`generated_title`, then `session_summary`)
 when a hook is forwarded. Discord cards title the embed `{project} · {session}` and put the harness
 and machine in the webhook username.
+
+An OpenCode card has one **Open in OpenCode Desktop** button when `desktopBaseUrl` is set.
+`notifications.muxplane` adds **Open in app** and **Open in tmux** ahead of it, and the desktop
+button is then labeled **Open in OpenCode web**. `url` is the muxplane dashboard origin
+(`https://mx.example`, no path or credentials). `machine` is the name muxplane uses for this
+server, such as `dev-machine` or `kubernetes:muxplane:my-devbox`. The app link is
+`/?open=app&machine=…&session=…`, which the dashboard turns into the OpenCode mobile app. The
+tmux link is `/?open=tmux&…` and attaches muxplane's web terminal to that session. Other harnesses
+keep a single **Open session** button. Quota cards have no links. The app and tmux buttons are
+omitted when `muxplane` is unset or the session id is not an OpenCode id.
 
 Ingest routes share the `op serve` listener and do not require its bearer token. Plugin forwarders
 default to `http://127.0.0.1:8787`. Set `OC_NOTIFIER_URL` (or the Claude plugin user config) when

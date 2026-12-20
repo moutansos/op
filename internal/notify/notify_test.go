@@ -554,6 +554,152 @@ func TestDiscordEmbedTitlesProjectAndSession(t *testing.T) {
 	}
 }
 
+func TestDiscordCardOffersAppTmuxAndWeb(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	provider := &discordProvider{client: server.Client(), webhookURL: server.URL, links: muxplaneLinks{url: "https://mx.example/", machine: "dev-machine"}}
+	err := provider.Send(context.Background(), Notification{
+		Type: TypeQuestion, Source: SourceOpenCode2, SessionID: "ses_abc", SessionTitle: "Fix auth",
+		ProjectDirectory: "/repos/op", DesktopURL: "https://oc.example/server/abc/session/ses_abc",
+		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	embeds, _ := body["embeds"].([]any)
+	embed, _ := embeds[0].(map[string]any)
+	if embed["url"] != "https://oc.example/server/abc/session/ses_abc" {
+		t.Fatalf("title link = %#v", embed["url"])
+	}
+	got := buttonLabels(t, body)
+	want := []string{"Open in app", "Open in tmux", "Open in OpenCode web"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("buttons = %v", got)
+	}
+	if !strings.Contains(buttonURL(t, body, "Open in app"), "open=app") || !strings.Contains(buttonURL(t, body, "Open in app"), "machine=dev-machine") || !strings.Contains(buttonURL(t, body, "Open in app"), "session=ses_abc") {
+		t.Fatalf("app link = %q", buttonURL(t, body, "Open in app"))
+	}
+	if !strings.Contains(buttonURL(t, body, "Open in tmux"), "open=tmux") {
+		t.Fatalf("tmux link = %q", buttonURL(t, body, "Open in tmux"))
+	}
+	if buttonURL(t, body, "Open in OpenCode web") != "https://oc.example/server/abc/session/ses_abc" {
+		t.Fatalf("web link = %q", buttonURL(t, body, "Open in OpenCode web"))
+	}
+}
+
+func TestDiscordCardKeepsOneLinkWithoutMuxplane(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	provider := &discordProvider{client: server.Client(), webhookURL: server.URL, links: muxplaneLinks{url: "https://mx.example", machine: "dev-machine"}}
+	err := provider.Send(context.Background(), Notification{
+		Type: TypeIdle, Source: SourceClaudeCode, SessionID: "ses_abc", DesktopURL: "https://claude.example/s",
+		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := buttonLabels(t, body); len(got) != 1 || got[0] != "Open session" {
+		t.Fatalf("buttons = %v", got)
+	}
+	provider = &discordProvider{client: server.Client(), webhookURL: server.URL}
+	body = nil
+	err = provider.Send(context.Background(), Notification{
+		Type: TypeIdle, SessionID: "ses_abc", DesktopURL: "https://oc.example/session/ses_abc",
+		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := buttonLabels(t, body); len(got) != 1 || got[0] != "Open in OpenCode Desktop" {
+		t.Fatalf("buttons = %v", got)
+	}
+}
+
+func TestTeamsCardOffersTheSameLinks(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	provider := &teamsProvider{client: server.Client(), webhookURL: server.URL, links: muxplaneLinks{url: "https://mx.example", machine: "kubernetes:muxplane:dev"}}
+	err := provider.Send(context.Background(), Notification{
+		Type: TypeIdle, Source: SourceOpenCode, SessionID: "ses_abc", DesktopURL: "https://oc.example/s",
+		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachments, _ := body["attachments"].([]any)
+	attachment, _ := attachments[0].(map[string]any)
+	content, _ := attachment["content"].(map[string]any)
+	actions, _ := content["actions"].([]any)
+	if len(actions) != 3 {
+		t.Fatalf("actions = %#v", actions)
+	}
+	first, _ := actions[0].(map[string]any)
+	if first["title"] != "Open in app" || !strings.Contains(first["url"].(string), "machine=kubernetes") {
+		t.Fatalf("first action = %#v", first)
+	}
+}
+
+func TestMuxplaneOpenURLRejectsCredentialsAndDropsAPath(t *testing.T) {
+	if got := muxplaneOpenURL("https://user:secret@mx.example/dashboard", "tmux", "dev", "ses_1"); got != "" {
+		t.Fatalf("accepted credentials: %s", got)
+	}
+	got := muxplaneOpenURL("https://mx.example/ignored", "tmux", "dev", "ses_1")
+	if got != "https://mx.example/?machine=dev&open=tmux&session=ses_1" {
+		t.Fatalf("url = %q", got)
+	}
+	if muxplaneOpenURL("javascript:alert(1)", "app", "dev", "ses_1") != "" {
+		t.Fatal("accepted a non-http origin")
+	}
+}
+
+func buttonLabels(t *testing.T, body map[string]any) []string {
+	t.Helper()
+	rows, _ := body["components"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("components = %#v", body["components"])
+	}
+	row, _ := rows[0].(map[string]any)
+	raw, _ := row["components"].([]any)
+	labels := make([]string, 0, len(raw))
+	for _, item := range raw {
+		button, _ := item.(map[string]any)
+		labels = append(labels, button["label"].(string))
+	}
+	return labels
+}
+
+func buttonURL(t *testing.T, body map[string]any, label string) string {
+	t.Helper()
+	rows := body["components"].([]any)
+	row := rows[0].(map[string]any)
+	for _, item := range row["components"].([]any) {
+		button := item.(map[string]any)
+		if button["label"] == label {
+			return button["url"].(string)
+		}
+	}
+	t.Fatalf("missing button %q", label)
+	return ""
+}
+
 func TestGrokSessionTitleFromSummary(t *testing.T) {
 	root := t.TempDir()
 	sessionDir := filepath.Join(root, "sessions", urlEncodePath("/repos/op"), "ses_safe")

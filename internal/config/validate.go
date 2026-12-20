@@ -230,6 +230,9 @@ func validateNotifications(config NotificationsConfig) error {
 			return err
 		}
 	}
+	if err := validateMuxplaneLinks(config.Muxplane); err != nil {
+		return err
+	}
 	for i, provider := range config.Providers {
 		if err := validateNotificationProvider(fmt.Sprintf("notifications.providers[%d]", i), provider); err != nil {
 			return err
@@ -271,6 +274,28 @@ func validateNotificationProvider(prefix string, provider NotificationProviderCo
 		if provider.Timeout.Duration < 0 {
 			return invalid(prefix+".timeout", "must not be negative")
 		}
+	}
+	return nil
+}
+
+var machineNamePattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,198}[A-Za-z0-9])?$`)
+
+func validateMuxplaneLinks(config NotificationsMuxplaneConfig) error {
+	origin := strings.TrimSpace(config.URL)
+	machine := strings.TrimSpace(config.Machine)
+	if origin == "" && machine == "" {
+		return nil
+	}
+	if origin == "" || machine == "" {
+		return invalid("notifications.muxplane", "url and machine must be set together")
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") || (parsed.Path != "" && parsed.Path != "/") {
+		return invalid("notifications.muxplane.url", "must be an http or https origin")
+	}
+	if !machineNamePattern.MatchString(machine) {
+		return invalid("notifications.muxplane.machine", "must be the muxplane machine name")
 	}
 	return nil
 }
