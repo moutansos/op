@@ -278,8 +278,6 @@ func validateNotificationProvider(prefix string, provider NotificationProviderCo
 	return nil
 }
 
-var machineNamePattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,198}[A-Za-z0-9])?$`)
-
 func validateMuxplaneLinks(config NotificationsMuxplaneConfig) error {
 	origin := strings.TrimSpace(config.URL)
 	machine := strings.TrimSpace(config.Machine)
@@ -294,10 +292,19 @@ func validateMuxplaneLinks(config NotificationsMuxplaneConfig) error {
 		(parsed.Scheme != "http" && parsed.Scheme != "https") || (parsed.Path != "" && parsed.Path != "/") {
 		return invalid("notifications.muxplane.url", "must be an http or https origin")
 	}
-	if !machineNamePattern.MatchString(machine) {
+	if !validMuxplaneMachine(machine) {
 		return invalid("notifications.muxplane.machine", "must be the muxplane machine name")
 	}
 	return nil
+}
+
+// validMuxplaneMachine matches the names muxplane serve accepts: anything
+// except empty, "." and "..", slashes, and names too long or too hostile for a URL.
+func validMuxplaneMachine(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > 200 || strings.ContainsAny(name, "/\\?#") {
+		return false
+	}
+	return strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
 func requireHTTPURL(field, value string) error {

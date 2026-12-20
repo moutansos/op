@@ -590,7 +590,7 @@ func TestValidateRejectsBadNotificationConfiguration(t *testing.T) {
 			c.Notifications.Enabled = true
 			c.Notifications.Ingest.Enabled = true
 			c.Notifications.Muxplane.URL = "https://mx.example"
-			c.Notifications.Muxplane.Machine = "dev machine"
+			c.Notifications.Muxplane.Machine = "dev/box"
 		},
 	} {
 		config := validConfig(t)
@@ -606,6 +606,10 @@ func TestValidateAcceptsMuxplaneLinks(t *testing.T) {
 	config.Notifications.Enabled = true
 	config.Notifications.Ingest.Enabled = true
 	config.Notifications.Muxplane = NotificationsMuxplaneConfig{URL: "https://mx.example/", Machine: "kubernetes:muxplane:dev"}
+	if err := Validate(config); err != nil {
+		t.Fatal(err)
+	}
+	config.Notifications.Muxplane.Machine = "dev-"
 	if err := Validate(config); err != nil {
 		t.Fatal(err)
 	}

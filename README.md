@@ -750,8 +750,9 @@ when a hook is forwarded. Discord cards title the embed `{project} · {session}`
 and machine in the webhook username.
 
 An OpenCode card has one **Open in OpenCode Desktop** button when `desktopBaseUrl` is set.
-`notifications.muxplane` adds **Open in app** and **Open in tmux** ahead of it, and the desktop
-button is then labeled **Open in OpenCode web**. `url` is the muxplane dashboard origin
+For OpenCode 2, `notifications.muxplane` adds **Open in app** and **Open in tmux** ahead of it,
+and the desktop button is then labeled **Open in OpenCode web**. OpenCode 1 is unchanged, because
+muxplane only records OpenCode 2 session ids. `url` is the muxplane dashboard origin
 (`https://mx.example`, no path or credentials). `machine` is the name muxplane uses for this
 server, such as `dev-machine` or `kubernetes:muxplane:my-devbox`. The app link is
 `/?open=app&machine=…&session=…`, which the dashboard turns into the OpenCode mobile app. The
