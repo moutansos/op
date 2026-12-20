@@ -593,6 +593,28 @@ func TestDiscordCardOffersAppTmuxAndWeb(t *testing.T) {
 	}
 }
 
+func TestOpenCodeV1CardDoesNotUseMuxplaneLinks(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	provider := &discordProvider{client: server.Client(), webhookURL: server.URL, links: muxplaneLinks{url: "https://mx.example", machine: "dev-"}}
+	err := provider.Send(context.Background(), Notification{
+		Type: TypeIdle, Source: SourceOpenCode, SessionID: "ses_abc", DesktopURL: "https://oc.example/s",
+		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := buttonLabels(t, body); len(got) != 1 || got[0] != "Open in OpenCode Desktop" {
+		t.Fatalf("buttons = %v", got)
+	}
+}
+
 func TestDiscordCardKeepsOneLinkWithoutMuxplane(t *testing.T) {
 	var body map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -638,7 +660,7 @@ func TestTeamsCardOffersTheSameLinks(t *testing.T) {
 	defer server.Close()
 	provider := &teamsProvider{client: server.Client(), webhookURL: server.URL, links: muxplaneLinks{url: "https://mx.example", machine: "kubernetes:muxplane:dev"}}
 	err := provider.Send(context.Background(), Notification{
-		Type: TypeIdle, Source: SourceOpenCode, SessionID: "ses_abc", DesktopURL: "https://oc.example/s",
+		Type: TypeIdle, Source: SourceOpenCode2, SessionID: "ses_abc", DesktopURL: "https://oc.example/s",
 		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	if err != nil {

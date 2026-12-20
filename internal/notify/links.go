@@ -19,12 +19,15 @@ type muxplaneLinks struct {
 }
 
 // sessionCardLinks is the set of destinations on a Discord or Teams card.
-// OpenCode sessions can open the mobile app, muxplane's web terminal, and the
-// OpenCode web UI. Other harnesses keep a single session link when one exists.
+// OpenCode 2 sessions can open the mobile app, muxplane's web terminal, and
+// the OpenCode web UI. Other harnesses, including OpenCode 1, keep a single
+// session link when one exists.
 func sessionCardLinks(notification Notification, source Source, links muxplaneLinks) []cardLink {
 	var out []cardLink
 	opencode := source == SourceOpenCode || source == SourceOpenCode2
-	if opencode && links.url != "" && links.machine != "" && openCodeSessionID.MatchString(notification.SessionID) {
+	// Muxplane records session ids for OpenCode 2 only. A v1 card cannot be
+	// resolved to a pane, so it keeps the single web button.
+	if source == SourceOpenCode2 && links.url != "" && links.machine != "" && openCodeSessionID.MatchString(notification.SessionID) {
 		if app := muxplaneOpenURL(links.url, "app", links.machine, notification.SessionID); app != "" {
 			out = append(out, cardLink{"Open in app", app})
 		}
