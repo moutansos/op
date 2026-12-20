@@ -10,6 +10,7 @@ import (
 type teamsProvider struct {
 	client     *http.Client
 	webhookURL string
+	links      muxplaneLinks
 }
 
 func (p *teamsProvider) Type() string { return "msteams" }
@@ -51,12 +52,12 @@ func (p *teamsProvider) Send(ctx context.Context, notification Notification) err
 		"version": "1.4",
 		"body":    body,
 	}
-	if notification.DesktopURL != "" {
-		label := "Open session"
-		if notification.Source == SourceOpenCode || notification.Source == SourceOpenCode2 || notification.Source == "" {
-			label = "Open in OpenCode Desktop"
-		}
-		content["actions"] = []any{map[string]any{"type": "Action.OpenUrl", "title": label, "url": notification.DesktopURL}}
+	source := notification.Source
+	if source == "" {
+		source = SourceOpenCode
+	}
+	if actions := teamsLinkActions(sessionCardLinks(notification, source, p.links)); len(actions) > 0 {
+		content["actions"] = actions
 	}
 	payload, err := json.Marshal(map[string]any{
 		"type": "message",

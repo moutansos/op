@@ -673,14 +673,16 @@ func notifyOptions(config config.NotificationsConfig, logger *slog.Logger) notif
 			continue
 		}
 		providers = append(providers, notify.ProviderConfig{
-			Type:       provider.Type,
-			WebhookURL: provider.WebhookURL,
-			URL:        provider.URL,
-			Method:     provider.Method,
-			Headers:    provider.Headers,
-			Token:      provider.Token,
-			MaxHops:    provider.MaxHops,
-			Timeout:    provider.Timeout.Duration,
+			Type:            provider.Type,
+			WebhookURL:      provider.WebhookURL,
+			URL:             provider.URL,
+			Method:          provider.Method,
+			Headers:         provider.Headers,
+			Token:           provider.Token,
+			MaxHops:         provider.MaxHops,
+			Timeout:         provider.Timeout.Duration,
+			MuxplaneURL:     config.Muxplane.URL,
+			MuxplaneMachine: config.Muxplane.Machine,
 		})
 	}
 	return notify.Options{

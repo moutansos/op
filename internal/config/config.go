@@ -119,7 +119,17 @@ type NotificationsConfig struct {
 	OpenCode          NotificationsOpenCodeConfig  `json:"opencode"`
 	OpenCode2         NotificationsOpenCode2Config `json:"opencode2"`
 	Ingest            NotificationsIngestConfig    `json:"ingest"`
+	Muxplane          NotificationsMuxplaneConfig  `json:"muxplane"`
 	Providers         []NotificationProviderConfig `json:"providers"`
+}
+
+// NotificationsMuxplaneConfig adds dashboard links to OpenCode notification cards.
+//
+// URL is the muxplane web dashboard origin, with no path or credentials.
+// Machine is the name muxplane uses for this op server.
+type NotificationsMuxplaneConfig struct {
+	URL     string `json:"url"`
+	Machine string `json:"machine"`
 }
 
 // NotificationsOpenCodeConfig connects to an OpenCode 1 server's global SSE stream.
