@@ -339,7 +339,7 @@ func TestCollectorCopiesHostValuesAndToleratesUnsupportedMetrics(t *testing.T) {
 		LoadAverage:   [3]float64{1.25, 0.75, 0.5},
 		UptimeSeconds: 9876,
 	}
-	if snapshot.Host != want {
+	if !reflect.DeepEqual(snapshot.Host, want) {
 		t.Fatalf("Host = %#v, want %#v", snapshot.Host, want)
 	}
 
@@ -348,7 +348,7 @@ func TestCollectorCopiesHostValuesAndToleratesUnsupportedMetrics(t *testing.T) {
 	collector = newCollector(host, fakeProcessFactory{}, time.Now, 10)
 	snapshot, err = collector.Collect(context.Background(), domain.TmuxSnapshot{})
 	want.DiskUsed, want.DiskTotal = 0, 0
-	if err != nil || snapshot.Host != want {
+	if err != nil || !reflect.DeepEqual(snapshot.Host, want) {
 		t.Fatalf("Host with unavailable disk = %#v, err = %v", snapshot.Host, err)
 	}
 
@@ -362,7 +362,7 @@ func TestCollectorCopiesHostValuesAndToleratesUnsupportedMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Collect() with unsupported metrics error = %v", err)
 	}
-	if snapshot.Host != (domain.HostStats{}) {
+	if !reflect.DeepEqual(snapshot.Host, domain.HostStats{}) {
 		t.Fatalf("unsupported Host = %#v, want zero value", snapshot.Host)
 	}
 }

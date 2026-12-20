@@ -254,6 +254,7 @@ type PaneAgentState struct {
 }
 
 type HostStats struct {
+	GPUs          []GPUStats `json:"gpus,omitempty"`
 	CPUPercent    float64    `json:"cpuPercent"`
 	MemoryUsed    uint64     `json:"memoryUsed"`
 	MemoryTotal   uint64     `json:"memoryTotal"`
@@ -267,14 +268,15 @@ type HostStats struct {
 // CPU usage needs two samples, so CPUAvailable is false at first. Ready is
 // false until the first sample arrives; Error explains why sampling failed.
 type WindowsHostStats struct {
-	Ready         bool    `json:"ready"`
-	Error         string  `json:"error,omitempty"`
-	CPUPercent    float64 `json:"cpuPercent"`
-	CPUAvailable  bool    `json:"cpuAvailable"`
-	LogicalCPUs   int     `json:"logicalCpus"`
-	MemoryUsed    uint64  `json:"memoryUsed"`
-	MemoryTotal   uint64  `json:"memoryTotal"`
-	UptimeSeconds uint64  `json:"uptimeSeconds"`
+	GPUs          []GPUStats `json:"gpus,omitempty"`
+	Ready         bool       `json:"ready"`
+	Error         string     `json:"error,omitempty"`
+	CPUPercent    float64    `json:"cpuPercent"`
+	CPUAvailable  bool       `json:"cpuAvailable"`
+	LogicalCPUs   int        `json:"logicalCpus"`
+	MemoryUsed    uint64     `json:"memoryUsed"`
+	MemoryTotal   uint64     `json:"memoryTotal"`
+	UptimeSeconds uint64     `json:"uptimeSeconds"`
 }
 
 type PaneProcessStats struct {

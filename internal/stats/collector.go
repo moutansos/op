@@ -67,6 +67,7 @@ type Collector struct {
 	detector   *agents.Detector
 	capturer   agents.Capturer
 	windows    windowsHostSource
+	gpus       gpuSampler
 }
 
 // Options configures optional collector capabilities.
@@ -89,6 +90,7 @@ func NewCollector(options Options) *Collector {
 	collector.foreground = agents.ResolveForeground
 	collector.detector = options.Detector
 	collector.capturer = options.Capturer
+	collector.gpus.collect = newGPUCollector()
 	if source := newWindowsHostSource(); source != nil {
 		collector.windows = source
 	}
@@ -119,6 +121,7 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 	}
 
 	capturedAt := c.now()
+	c.gpus.start(capturedAt)
 	host, err := c.collectHost(ctx)
 	if err != nil {
 		return domain.StatsSnapshot{}, err
@@ -172,6 +175,7 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 		agentsError = "agent detection is disabled or unavailable"
 	}
 	agentStates := c.collectAgents(ctx, capturedAt, tmux, foregrounds)
+	host.GPUs = c.gpus.latest(capturedAt)
 	if err := ctx.Err(); err != nil {
 		return domain.StatsSnapshot{}, err
 	}

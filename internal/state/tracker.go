@@ -348,6 +348,7 @@ func (t *Tracker) refreshLocked(now time.Time) {
 	freshness(&t.snapshot.Tmux, now, t.options.StaleAfter)
 	freshness(&t.snapshot.Agents, now, t.options.StaleAfter)
 	freshness(&t.snapshot.Host, now, t.options.StaleAfter)
+	t.snapshot.Host.Data.GPUs = domain.FreshGPUs(t.snapshot.Host.Data.GPUs, now)
 	agents := make([]Agent, 0, len(t.paneAgents)+len(t.native))
 	for _, a := range t.paneAgents {
 		a.Stale = t.snapshot.Agents.Stale
@@ -391,6 +392,7 @@ func (t *Tracker) Snapshot() Snapshot {
 	defer t.mu.Unlock()
 	t.refreshLocked(time.Now())
 	copy := t.snapshot
+	copy.Host.Data.GPUs = domain.CloneGPUs(copy.Host.Data.GPUs)
 	copy.Projects.Data = append([]Project{}, copy.Projects.Data...)
 	for i := range copy.Projects.Data {
 		copy.Projects.Data[i].Tags = append([]string(nil), copy.Projects.Data[i].Tags...)
