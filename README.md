@@ -292,6 +292,10 @@ go to the top and bottom, and `12G` goes to row 12. `esc` cancels a count or a p
 expands or collapses the project under the cursor. `enter` switches to that agent, or to the
 highest-priority agent when the project is folded. `r` refreshes and `q` closes.
 
+The popup follows the agent states the running dashboard publishes, so it opens with settled
+statuses and keeps updating while it is open. Without a dashboard it samples agents itself; until
+those samples settle, it keeps showing the last statuses the dashboard published, if any.
+
 ## CI Runs
 
 Run `op ci` in a checkout or choose `ci` in a project's action menu to see up to 50 recent runs

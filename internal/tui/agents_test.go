@@ -185,10 +185,13 @@ func TestAgentsViewVimMotions(t *testing.T) {
 func TestAgentsViewEmptyAndDead(t *testing.T) {
 	model := agentsModel{}
 	model.width, model.height = 40, 8
+	if !strings.Contains(model.View(), "Loading agents...") {
+		t.Fatalf("unloaded view = %q", model.View())
+	}
+	model.haveTmux, model.haveStats = true, true
 	if !strings.Contains(model.View(), "No agents discovered") {
 		t.Fatalf("empty view = %q", model.View())
 	}
-	model.haveTmux, model.haveStats = true, true
 	model.tmux = domain.TmuxSnapshot{Session: &domain.TmuxSession{Windows: []domain.TmuxWindow{{
 		ID: "@1", Name: "gone",
 		Panes: []domain.TmuxPane{{ID: "%1", Dead: true}},
