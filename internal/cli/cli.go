@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/moutansos/op/internal/agents"
 	"github.com/moutansos/op/internal/app"
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
@@ -77,6 +78,9 @@ type Options struct {
 	Reexec         func() error
 	ServeProcesses ServeProcesses
 	RunCommand     func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error
+	// ForegroundProcess identifies the process that owns a tmux pane's
+	// terminal, given the pane's root PID.
+	ForegroundProcess func(panePID int32) agents.Foreground
 	// RunEditor runs an editor attached to the terminal for op config.
 	RunEditor func(ctx context.Context, name string, args []string) error
 	// LocateConfig finds the configuration file op config opens when the
@@ -262,6 +266,9 @@ func withDefaults(options Options) Options {
 	}
 	if options.RunCommand == nil {
 		options.RunCommand = runCommand
+	}
+	if options.ForegroundProcess == nil {
+		options.ForegroundProcess = agents.ResolveForeground
 	}
 	if options.RunEditor == nil {
 		stdin, stdout, stderr := options.Stdin, options.Stdout, options.Stderr
