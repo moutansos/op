@@ -369,11 +369,14 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 }
 
 // checkoutDirectory is the working directory, unless a checkout popup recorded
-// where it was opened from. tmux starts the popup in $HOME when it cannot
-// enter the pane path, and $HOME may itself be a repository, so the pane path
-// wins when it is a repository. The project window's checkout is next. An
-// agent session can be showing that checkout while its process is not inside
-// a repository.
+// where it was opened from. When the pane shows an OpenCode session, the
+// session's working directory comes first: the session may have moved to a
+// worktree while the TUI stayed where it started, and the pull request to
+// find and merge is the one for that worktree's branch. tmux starts the popup
+// in $HOME when it cannot enter the pane path, and $HOME may itself be a
+// repository, so the pane path wins over the working directory when it is a
+// repository. The project window's checkout is next. An agent session can be
+// showing that checkout while its process is not inside a repository.
 func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 	cwd, err := r.options.Getwd()
 	if err != nil {
@@ -384,7 +387,8 @@ func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 	if pane == "" && project == "" {
 		return cwd, nil
 	}
-	for _, candidate := range checkoutCandidates(cwd, pane, project) {
+	session := r.openCodeSessionDirectory(ctx, pane)
+	for _, candidate := range checkoutCandidates(session, pane, cwd, project) {
 		if r.insideGitRepository(ctx, candidate) {
 			return candidate, nil
 		}
@@ -392,10 +396,12 @@ func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 	return cwd, nil
 }
 
-func checkoutCandidates(cwd, pane, project string) []string {
+// checkoutCandidates returns the non-empty directories in order, without
+// repeats.
+func checkoutCandidates(directories ...string) []string {
 	var candidates []string
-	seen := make(map[string]bool, 3)
-	for _, candidate := range []string{pane, cwd, project} {
+	seen := make(map[string]bool, len(directories))
+	for _, candidate := range directories {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" || seen[candidate] {
 			continue

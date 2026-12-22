@@ -292,6 +292,10 @@ go to the top and bottom, and `12G` goes to row 12. `esc` cancels a count or a p
 expands or collapses the project under the cursor. `enter` switches to that agent, or to the
 highest-priority agent when the project is folded. `r` refreshes and `q` closes.
 
+The popup follows the agent states the running dashboard publishes, so it opens with settled
+statuses and keeps updating while it is open. Without a dashboard it samples agents itself; until
+those samples settle, it keeps showing the last statuses the dashboard published, if any.
+
 ## CI Runs
 
 Run `op ci` in a checkout or choose `ci` in a project's action menu to see up to 50 recent runs
@@ -369,7 +373,15 @@ prefix) to open it in a popup over the focused pane. The popup starts in that pa
 window of a project or agent session shows that checkout's pull requests. op uses the pane's path
 when that is a repository, then the working directory, then the project window's checkout. tmux
 starts the popup in your home directory when it cannot enter the pane path, and an agent session can
-be in a repository while the process working directory is not. `op` installs the binding
+be in a repository while the process working directory is not.
+
+When the focused pane runs the OpenCode TUI, the popup uses the working directory of the session it
+shows instead. A session moved to a worktree keeps its TUI in the directory where it started, so the
+pane path would show the wrong branch's pull request and merge from the wrong checkout. op finds the
+session from the `--session` flag the TUI was started with, or by matching the `OC | <title>` pane
+title against the service's sessions in the pane's repository and its worktrees. It reaches the
+service with `opencode api`. If no session matches, or its directory is not a repository, the pane
+path is used as before. The `prefix` + `I` issues popup follows the same rules. `op` installs the binding
 on the tmux server when it reconciles the managed session, next to the `prefix` + `A` agents list.
 If `op pr` fails before it starts, the popup stays open to show the error.
 

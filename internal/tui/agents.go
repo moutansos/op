@@ -61,16 +61,43 @@ type agentGroup struct {
 	waiting int
 }
 
+// agentsSource is where the popup reads agent state from. The dashboard keeps
+// a warm detector and publishes it to the snapshot cache, so the popup follows
+// that cache and only samples agents itself when no dashboard is publishing.
+type agentsSource int
+
+const (
+	agentsFromLive agentsSource = iota
+	agentsFromCache
+)
+
+const (
+	agentsCachePollInterval = time.Second
+	// agentsLiveWarmSamples is how many samples a fresh detector needs before
+	// it can tell anything apart from "starting".
+	agentsLiveWarmSamples = 2
+)
+
+type agentsCacheTickMsg struct{}
+
+type agentsCacheLoadedMsg struct {
+	snapshot cachedDashboardSnapshot
+	ok       bool
+}
+
 type agentsModel struct {
 	Model
-	err              error
-	usingCachedStats bool
-	lines            []agentLine
-	cursor           int
-	offset           int
-	count            int
-	gPending         bool
-	expanded         map[string]bool
+	err          error
+	source       agentsSource
+	cacheAt      time.Time
+	cacheReading bool
+	liveSamples  int
+	lines        []agentLine
+	cursor       int
+	offset       int
+	count        int
+	gPending     bool
+	expanded     map[string]bool
 	// placed is set once a live tmux snapshot or the operator owns the cursor.
 	// A cache preview must not keep that cursor after the live session arrives.
 	placed   bool
@@ -82,19 +109,70 @@ func newAgentsModel(ctx context.Context, service domain.Service, options Options
 	model := agentsModel{Model: m}
 	model.width, model.height = 80, 24
 	if snapshot, ok := readSnapshotCache(m.options.SnapshotCachePath, m.options.SnapshotMaxAge, time.Now()); ok {
-		model.tmux, model.haveTmux = snapshot.Tmux, true
-		model.stats, model.haveStats = snapshot.Stats, true
-		model.usingCachedStats = true
-		model.syncLines()
+		model.applyCache(snapshot)
 	}
+	model.tmuxRefreshing = true
+	model.statsRefreshing = model.source == agentsFromLive
 	return model
 }
 
 func (m agentsModel) Init() tea.Cmd {
-	return tea.Batch(
-		m.loadTmuxCmd(), m.loadStatsCmd(),
-		m.tmuxTickCmd(), m.statsTickCmd(),
-	)
+	cmds := []tea.Cmd{m.loadTmuxCmd(), m.tmuxTickCmd(), m.statsTickCmd(), m.agentsCacheTickCmd()}
+	if m.source == agentsFromLive {
+		cmds = append(cmds, m.loadStatsCmd())
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m agentsModel) agentsCacheTickCmd() tea.Cmd {
+	if m.options.SnapshotCachePath == "" {
+		return nil
+	}
+	return m.tickCmd(agentsCachePollInterval, agentsCacheTickMsg{})
+}
+
+func (m agentsModel) readAgentsCacheCmd() tea.Cmd {
+	path, maxAge := m.options.SnapshotCachePath, m.options.SnapshotMaxAge
+	return func() tea.Msg {
+		snapshot, ok := readSnapshotCache(path, maxAge, time.Now())
+		return agentsCacheLoadedMsg{snapshot: snapshot, ok: ok}
+	}
+}
+
+// applyCache shows the dashboard's latest published state. Its tmux snapshot
+// only replaces a newer live one when it was captured later.
+func (m *agentsModel) applyCache(snapshot cachedDashboardSnapshot) {
+	m.source, m.cacheAt = agentsFromCache, snapshot.PublishedAt
+	if !m.haveTmux || snapshot.Tmux.CapturedAt.After(m.tmux.CapturedAt) {
+		m.tmux, m.haveTmux = snapshot.Tmux, true
+	}
+	m.stats, m.haveStats = snapshot.Stats, true
+	m.err = nil
+	m.syncLines()
+}
+
+func (m *agentsModel) startLiveLoads() tea.Cmd {
+	var cmds []tea.Cmd
+	if !m.tmuxRefreshing {
+		m.tmuxRefreshing = true
+		cmds = append(cmds, m.loadTmuxCmd())
+	}
+	if !m.statsRefreshing {
+		m.statsRefreshing = true
+		cmds = append(cmds, m.loadStatsCmd())
+	}
+	return tea.Batch(cmds...)
+}
+
+// liveWarming reports whether a sample from this process's own collector is
+// still missing information the state on screen already has: the Windows
+// process sampler has not replied yet, or the detector has no baseline.
+func (m *agentsModel) liveWarming(snapshot domain.StatsSnapshot) bool {
+	if host := snapshot.WindowsHost; host != nil && !host.Ready && host.Error == "" {
+		return true
+	}
+	m.liveSamples++
+	return m.liveSamples < agentsLiveWarmSamples
 }
 
 func (m agentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -115,14 +193,17 @@ func (m agentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case statsLoadedMsg:
 		m.statsRefreshing = false
+		if m.source == agentsFromCache {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.err = msg.err
 			return m, nil
 		}
-		if m.usingCachedStats {
-			msg.snapshot.Agents = preserveStartingAgents(msg.snapshot.Agents, m.stats.Agents)
-			m.usingCachedStats = false
+		if m.liveWarming(msg.snapshot) {
+			return m, nil
 		}
+		msg.snapshot.Agents = preserveStartingAgents(msg.snapshot.Agents, m.stats.Agents)
 		m.stats, m.haveStats = msg.snapshot, true
 		if m.haveTmux {
 			m.err = nil
@@ -130,18 +211,35 @@ func (m agentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tmuxTickMsg:
 		cmds := []tea.Cmd{m.tmuxTickCmd()}
-		if !m.tmuxRefreshing {
+		if m.source == agentsFromLive && !m.tmuxRefreshing {
 			m.tmuxRefreshing = true
 			cmds = append(cmds, m.loadTmuxCmd())
 		}
 		return m, tea.Batch(cmds...)
 	case statsTickMsg:
 		cmds := []tea.Cmd{m.statsTickCmd()}
-		if !m.statsRefreshing {
+		if m.source == agentsFromLive && !m.statsRefreshing {
 			m.statsRefreshing = true
 			cmds = append(cmds, m.loadStatsCmd())
 		}
 		return m, tea.Batch(cmds...)
+	case agentsCacheTickMsg:
+		cmds := []tea.Cmd{m.agentsCacheTickCmd()}
+		if !m.cacheReading {
+			m.cacheReading = true
+			cmds = append(cmds, m.readAgentsCacheCmd())
+		}
+		return m, tea.Batch(cmds...)
+	case agentsCacheLoadedMsg:
+		m.cacheReading = false
+		switch {
+		case msg.ok && msg.snapshot.PublishedAt.After(m.cacheAt):
+			m.applyCache(msg.snapshot)
+		case !msg.ok && m.source == agentsFromCache:
+			m.source, m.liveSamples = agentsFromLive, 0
+			cmd := m.startLiveLoads()
+			return m, cmd
+		}
 	case selectPaneFinishedMsg:
 		m.operation = ""
 		if msg.err != nil {
@@ -220,21 +318,30 @@ func (m agentsModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		// A load already in flight is the newest request. Starting another
 		// would let the slower one overwrite it.
+		if m.source == agentsFromCache {
+			if m.tmuxRefreshing && m.cacheReading {
+				return m, nil
+			}
+			m.count = 0
+			m.err = nil
+			var cmds []tea.Cmd
+			if !m.tmuxRefreshing {
+				m.tmuxRefreshing = true
+				cmds = append(cmds, m.loadTmuxCmd())
+			}
+			if !m.cacheReading {
+				m.cacheReading = true
+				cmds = append(cmds, m.readAgentsCacheCmd())
+			}
+			return m, tea.Batch(cmds...)
+		}
 		if m.tmuxRefreshing && m.statsRefreshing {
 			return m, nil
 		}
 		m.count = 0
 		m.err = nil
-		var cmds []tea.Cmd
-		if !m.tmuxRefreshing {
-			m.tmuxRefreshing = true
-			cmds = append(cmds, m.loadTmuxCmd())
-		}
-		if !m.statsRefreshing {
-			m.statsRefreshing = true
-			cmds = append(cmds, m.loadStatsCmd())
-		}
-		return m, tea.Batch(cmds...)
+		cmd := m.startLiveLoads()
+		return m, cmd
 	case "enter":
 		m.count = 0
 		if m.operation != "" || m.cursor < 0 || m.cursor >= len(m.lines) {
@@ -725,7 +832,7 @@ func (m agentsModel) agentsFooter() string {
 func (m agentsModel) renderAgentsBody(width, height int) string {
 	if len(m.lines) == 0 {
 		message := "No agents discovered"
-		if m.err != nil {
+		if !m.haveTmux || !m.haveStats {
 			message = "Loading agents..."
 		}
 		return dimStyle.Render(agentTruncate(message, width))
