@@ -30,7 +30,7 @@ func (p *parentProvider) Send(ctx context.Context, notification Notification) er
 	}
 	source := notification.Source
 	if source == "" {
-		source = SourceOpenCode
+		source = SourceOpenCode2
 	}
 	body := map[string]any{
 		"type":             notification.Type,

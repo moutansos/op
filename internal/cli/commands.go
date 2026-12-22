@@ -584,13 +584,6 @@ func (r *runner) newStateTracker(service domain.Service) (*state.Tracker, *notif
 func (r *runner) runParentWork(ctx context.Context, tracker *state.Tracker, notifyService *notify.Service) {
 	if notifyService != nil {
 		logger := slog.New(slog.NewTextHandler(r.options.Stderr, nil))
-		if r.config.Notifications.OpenCode.BaseURL != "" {
-			go func() {
-				if err := notifyService.WatchOpenCode(ctx); err != nil && ctx.Err() == nil {
-					logger.Error("opencode notification watcher stopped", "err", err)
-				}
-			}()
-		}
 		if r.config.Notifications.OpenCode2.Enabled {
 			go func() {
 				if err := notifyService.WatchOpenCode2(ctx); err != nil && ctx.Err() == nil {
@@ -688,12 +681,6 @@ func notifyOptions(config config.NotificationsConfig, logger *slog.Logger) notif
 	return notify.Options{
 		Debounce:          config.Debounce.Duration,
 		IgnoreDirectories: config.IgnoreDirectories,
-		OpenCode: notify.OpenCodeConfig{
-			BaseURL:        config.OpenCode.BaseURL,
-			DesktopBaseURL: config.OpenCode.DesktopBaseURL,
-			Username:       config.OpenCode.Username,
-			Password:       config.OpenCode.Password,
-		},
 		OpenCode2: notify.OpenCode2Config{
 			Enabled:        config.OpenCode2.Enabled,
 			BaseURL:        config.OpenCode2.BaseURL,
