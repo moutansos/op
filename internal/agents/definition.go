@@ -57,6 +57,7 @@ type compiledDefinition struct {
 	busy       []*regexp.Regexp
 	prompt     []*regexp.Regexp
 	permission []*regexp.Regexp
+	question   []*regexp.Regexp
 	approval   []*regexp.Regexp
 	newScreen  []*regexp.Regexp
 }
@@ -100,6 +101,14 @@ var genericPermissionPatterns = []string{
 	`(?im)^\s*[│┃].*△\s+Permission required\s*$`,
 	`(?im)^\s*[│┃].*←\s+Access [^\n]+$`,
 	`(?im)^\s*[│┃]?\s*Allow once\s+Allow always\s+Reject\s*$`,
+}
+
+// genericQuestionPatterns recognize the footer of OpenCode's question dialog,
+// which replaces the usual prompt while the agent waits for a choice. The
+// action after "enter" depends on the kind of question, and "esc" closes the
+// editor rather than the dialog while a custom answer is being typed.
+var genericQuestionPatterns = []string{
+	`(?im)^[ \t]*[│┃][ \t].*\benter[ \t]+\S.*\besc[ \t]+(dismiss|close)\b`,
 }
 
 // genericApprovalPatterns recognize confirmation dialogs. Agents phrase these
@@ -204,6 +213,10 @@ func compile(definitions []Definition) ([]compiledDefinition, error) {
 		if err != nil {
 			return nil, err
 		}
+		question, err := compilePatterns(name, "questionPatterns", nil, genericQuestionPatterns)
+		if err != nil {
+			return nil, err
+		}
 		approval, err := compilePatterns(name, "approvalPatterns", definition.ApprovalPatterns, genericApprovalPatterns)
 		if err != nil {
 			return nil, err
@@ -219,6 +232,7 @@ func compile(definitions []Definition) ([]compiledDefinition, error) {
 			busy:       busy,
 			prompt:     prompt,
 			permission: permission,
+			question:   question,
 			approval:   approval,
 			newScreen:  newScreen,
 		})

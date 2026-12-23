@@ -486,6 +486,68 @@ func TestPermissionPromptIsReportedWithoutWaitingForQuiescence(t *testing.T) {
 	}
 }
 
+func TestOpencodeQuestionIsAwaitingInput(t *testing.T) {
+	question := `
+     → Asked 3 questions
+  ┃
+  ┃  Questions
+  ┃
+  ┃  Scope  Terms  Submit
+  ┃
+  ┃  Would you like to start a new session for this?
+  ┃
+  ┃  1. Yes
+  ┃     Keeps the current one open.
+  ┃  2. No
+  ┃  3. Type your own answer
+  ┃
+  ┃  FOOTER
+  ┃                                                  ~/source/repos/op:main
+`
+	start := time.Unix(1_700_000_000, 0)
+	pane := opencodePane()
+	for name, footer := range map[string]string{
+		"tabbed":        "⇆ tab  ↑↓ select  enter confirm  esc dismiss",
+		"single":        "↑↓ select  enter submit  esc dismiss",
+		"multiselect":   "⇆ tab  ↑↓ select  enter toggle  esc dismiss",
+		"custom answer": "⇆ tab  enter confirm  esc close",
+		"review":        "⇆ tab  enter submit  esc dismiss",
+		"link":          "⇆ tab  enter open link  c copy  esc dismiss",
+	} {
+		t.Run(name, func(t *testing.T) {
+			detector := newTestDetector(t)
+			screen := strings.Replace(question, "FOOTER", footer, 1)
+			capturer := newScreens(map[string][]string{"%6": {opencodeBusyScreen, screen, screen}})
+
+			detector.Classify(context.Background(), start, []Pane{pane}, capturer)
+			for _, elapsed := range []time.Duration{200 * time.Millisecond, 5 * time.Minute} {
+				states := detector.Classify(context.Background(), start.Add(elapsed), []Pane{pane}, capturer)
+				if states[0].Activity != domain.AgentActivityAwaitingInput {
+					t.Fatalf("activity after %v = %q, want %q", elapsed, states[0].Activity, domain.AgentActivityAwaitingInput)
+				}
+				if states[0].Detail != "┃  "+footer {
+					t.Fatalf("detail = %q, want the question footer", states[0].Detail)
+				}
+			}
+		})
+	}
+}
+
+func TestStaleQuestionDoesNotOverrideBusyAgent(t *testing.T) {
+	detector := newTestDetector(t)
+	screen := "  ┃  ⇆ tab  ↑↓ select  enter confirm  esc dismiss\n" + opencodeBusyScreen
+	capturer := newScreens(map[string][]string{"%6": {screen, screen}})
+	start := time.Unix(1_700_000_000, 0)
+	pane := opencodePane()
+
+	detector.Classify(context.Background(), start, []Pane{pane}, capturer)
+	states := detector.Classify(context.Background(), start.Add(5*time.Second), []Pane{pane}, capturer)
+
+	if states[0].Activity != domain.AgentActivityWorking {
+		t.Fatalf("activity = %q, want %q", states[0].Activity, domain.AgentActivityWorking)
+	}
+}
+
 func TestStalePermissionScrollbackDoesNotOverrideCurrentInputPrompt(t *testing.T) {
 	detector := newTestDetector(t)
 	permission := `

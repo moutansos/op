@@ -278,7 +278,7 @@ muxplane's agents list:
 | Badge | Meaning |
 | ----- | ------- |
 | `● N waiting` | The project has N agents blocked on you. |
-| `● input` | The agent is waiting for you to type. |
+| `● input` | The agent is waiting for you to type or answer a question. |
 | `△ permission` | The agent is blocked on a permission prompt. |
 | `▲ approve` | The agent is blocked on a confirmation. |
 | `◐ working` | The agent is producing output. |
@@ -705,7 +705,8 @@ matches `opencode`, `oc`, and `oca`; OpenCode 2 matches `opencode2`.
 
 `busyPatterns` win over quiescence, because an agent still offering "esc to interrupt" is mid-task
 by its own account. `approvalPatterns` win over everything, because a confirmation dialog blocks
-whether or not it just finished rendering.
+whether or not it just finished rendering. OpenCode's question dialog is recognized the same way and
+is reported as `awaiting input`.
 
 Agent detection is Linux-only. Elsewhere the pane's tmux-reported command still names the agent, but
 no foreground PID is resolved.

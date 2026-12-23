@@ -253,8 +253,10 @@ func (d *Detector) classifyPane(
 
 // classify applies the decision order that keeps false "waiting" reports rare.
 //
-// A permission prompt or confirmation dialog is checked first because it blocks
-// unconditionally, even on the frame it appears. A busy affordance is checked
+// A question, permission prompt, or confirmation dialog is checked first because
+// it blocks unconditionally, even on the frame it appears. A question's footer
+// sits below its text, so wording such as "would you like to" inside the
+// question does not turn it into an approval. A busy affordance is checked
 // next because an agent that still offers "esc to interrupt" is by its own
 // account mid-task, which overrides a screen that merely happens to be still.
 // Only then does quiescence matter, and a quiet pane is reported as blocked
@@ -278,10 +280,14 @@ func classify(
 	if !permissionDetail.ok {
 		permissionDetail = permission
 	}
+	question := matchLine(definition.question, tail)
 	approval := matchLine(definition.approval, tail)
 	busy := matchLine(definition.busy, tail)
 	prompt := matchLine(definition.prompt, tail)
 
+	if question.ok && question.start > maxLineStart(permission, approval, prompt, newScreen) {
+		return domain.AgentActivityAwaitingInput, question.line
+	}
 	if permission.ok && permission.start > maxLineStart(prompt, newScreen) {
 		return domain.AgentActivityPermissionRequired, permissionDetail.line
 	}
