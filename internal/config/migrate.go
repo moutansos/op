@@ -54,18 +54,10 @@ type rawNotificationsConfig struct {
 	Enabled           *bool                            `json:"enabled"`
 	Debounce          *Duration                        `json:"debounce"`
 	IgnoreDirectories *[]string                        `json:"ignoreDirectories"`
-	OpenCode          *rawNotificationsOpenCodeConfig  `json:"opencode"`
 	OpenCode2         *rawNotificationsOpenCode2Config `json:"opencode2"`
 	Ingest            *rawNotificationsIngestConfig    `json:"ingest"`
 	Muxplane          *NotificationsMuxplaneConfig     `json:"muxplane"`
 	Providers         *[]NotificationProviderConfig    `json:"providers"`
-}
-
-type rawNotificationsOpenCodeConfig struct {
-	BaseURL        *string `json:"baseUrl"`
-	DesktopBaseURL *string `json:"desktopBaseUrl"`
-	Username       *string `json:"username"`
-	Password       *string `json:"password"`
 }
 
 type rawNotificationsOpenCode2Config struct {
@@ -269,20 +261,6 @@ func applyNotifications(target *NotificationsConfig, raw *rawNotificationsConfig
 			target.IgnoreDirectories = make([]string, 0)
 		}
 	}
-	if raw.OpenCode != nil {
-		if raw.OpenCode.BaseURL != nil {
-			target.OpenCode.BaseURL = *raw.OpenCode.BaseURL
-		}
-		if raw.OpenCode.DesktopBaseURL != nil {
-			target.OpenCode.DesktopBaseURL = *raw.OpenCode.DesktopBaseURL
-		}
-		if raw.OpenCode.Username != nil {
-			target.OpenCode.Username = *raw.OpenCode.Username
-		}
-		if raw.OpenCode.Password != nil {
-			target.OpenCode.Password = *raw.OpenCode.Password
-		}
-	}
 	if raw.OpenCode2 != nil {
 		if raw.OpenCode2.Enabled != nil {
 			target.OpenCode2.Enabled = *raw.OpenCode2.Enabled
@@ -372,8 +350,7 @@ func unknownFieldWarnings(root map[string]json.RawMessage) []Warning {
 	collectObjectUnknown(root["stats"], "stats", set("refreshInterval", "tmuxRefreshInterval", "gitRefreshInterval"), &warnings)
 	collectObjectUnknown(root["agents"], "agents", set("enabled", "quietAfter", "idleAfter", "scanLines", "definitions"), &warnings)
 	collectAgentDefinitionUnknown(root["agents"], &warnings)
-	collectObjectUnknown(root["notifications"], "notifications", set("enabled", "debounce", "ignoreDirectories", "opencode", "opencode2", "ingest", "muxplane", "providers"), &warnings)
-	collectObjectUnknown(notificationsObject(root["notifications"])["opencode"], "notifications.opencode", set("baseUrl", "desktopBaseUrl", "username", "password"), &warnings)
+	collectObjectUnknown(root["notifications"], "notifications", set("enabled", "debounce", "ignoreDirectories", "opencode2", "ingest", "muxplane", "providers"), &warnings)
 	collectObjectUnknown(notificationsObject(root["notifications"])["opencode2"], "notifications.opencode2", set("enabled", "baseUrl", "desktopBaseUrl", "serverUrl", "password", "windowsHost"), &warnings)
 	collectObjectUnknown(notificationsObject(root["notifications"])["ingest"], "notifications.ingest", set("enabled"), &warnings)
 	collectObjectUnknown(notificationsObject(root["notifications"])["muxplane"], "notifications.muxplane", set("url", "machine"), &warnings)

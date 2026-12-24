@@ -23,7 +23,7 @@ type muxplaneLinks struct {
 // OpenCode web UI. Other harnesses keep a single session link when one exists.
 func sessionCardLinks(notification Notification, source Source, links muxplaneLinks) []cardLink {
 	var out []cardLink
-	opencode := source == SourceOpenCode || source == SourceOpenCode2
+	opencode := source == SourceOpenCode2
 	if opencode && links.url != "" && links.machine != "" && openCodeSessionID.MatchString(notification.SessionID) {
 		if app := muxplaneOpenURL(links.url, "app", links.machine, notification.SessionID); app != "" {
 			out = append(out, cardLink{"Open in app", app})

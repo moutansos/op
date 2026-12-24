@@ -128,7 +128,7 @@ func TestNativeCorrelationStalenessAndIsolation(t *testing.T) {
 	x := tracker(t, f, Options{StaleAfter: time.Second})
 	x.sample(context.Background())
 	now := time.Now()
-	o := notify.Observation{Source: notify.SourceOpenCode, SessionID: "same", ProjectID: "repo", ProjectDirectory: filepath.Join(alias, "worktree", "new-child"), Timestamp: now, Activity: domain.AgentActivityWorking}
+	o := notify.Observation{Source: notify.SourceOpenCode2, SessionID: "same", ProjectID: "repo", ProjectDirectory: filepath.Join(alias, "worktree", "new-child"), Timestamp: now, Activity: domain.AgentActivityWorking}
 	x.Observe(o)
 	o.Source = notify.SourceClaudeCode
 	x.Observe(o)

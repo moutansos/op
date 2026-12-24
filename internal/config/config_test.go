@@ -508,7 +508,6 @@ func TestMigrateReadsNotificationsBlock(t *testing.T) {
 			"enabled":true,
 			"debounce":"5s",
 			"ignoreDirectories":["/tmp"],
-			"opencode":{"baseUrl":"http://127.0.0.1:4096","desktopBaseUrl":"https://oc.example"},
 			"opencode2":{"enabled":true,"desktopBaseUrl":"https://oc2.example","serverUrl":"https://oc2-public.example","windowsHost":true},
 			"ingest":{"enabled":true},
 			"muxplane":{"url":"https://mx.example","machine":"dev-machine"},
@@ -525,8 +524,8 @@ func TestMigrateReadsNotificationsBlock(t *testing.T) {
 	if !config.Notifications.Enabled || config.Notifications.Debounce.Duration != 5*time.Second {
 		t.Fatalf("notifications = %#v", config.Notifications)
 	}
-	if !config.Notifications.Ingest.Enabled || config.Notifications.OpenCode.BaseURL != "http://127.0.0.1:4096" {
-		t.Fatalf("opencode/ingest = %#v %#v", config.Notifications.OpenCode, config.Notifications.Ingest)
+	if !config.Notifications.Ingest.Enabled {
+		t.Fatalf("ingest = %#v", config.Notifications.Ingest)
 	}
 	if !config.Notifications.OpenCode2.Enabled || config.Notifications.OpenCode2.DesktopBaseURL != "https://oc2.example" || config.Notifications.OpenCode2.ServerURL != "https://oc2-public.example" || !config.Notifications.OpenCode2.WindowsHost {
 		t.Fatalf("opencode2 = %#v", config.Notifications.OpenCode2)
@@ -539,14 +538,20 @@ func TestMigrateReadsNotificationsBlock(t *testing.T) {
 	}
 }
 
+func TestMigrateWarnsAboutRemovedOpenCodeV1Block(t *testing.T) {
+	_, warnings, err := Migrate([]byte(`{"notifications":{"opencode":{"baseUrl":"http://127.0.0.1:4096"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := warningPaths(warnings); len(got) != 1 || got[0] != "notifications.opencode" {
+		t.Fatalf("warning paths = %v, want notifications.opencode", got)
+	}
+}
+
 func TestValidateRejectsBadNotificationConfiguration(t *testing.T) {
 	for name, mutate := range map[string]func(*Config){
 		"no source": func(c *Config) {
 			c.Notifications.Enabled = true
-		},
-		"bad base url": func(c *Config) {
-			c.Notifications.Enabled = true
-			c.Notifications.OpenCode.BaseURL = "not-a-url"
 		},
 		"bad opencode2 url": func(c *Config) {
 			c.Notifications.Enabled = true
@@ -562,11 +567,6 @@ func TestValidateRejectsBadNotificationConfiguration(t *testing.T) {
 			c.Notifications.Enabled = true
 			c.Notifications.OpenCode2.Enabled = true
 			c.Notifications.OpenCode2.ServerURL = "not-a-url"
-		},
-		"username only": func(c *Config) {
-			c.Notifications.Enabled = true
-			c.Notifications.OpenCode.BaseURL = "http://127.0.0.1:4096"
-			c.Notifications.OpenCode.Username = "user"
 		},
 		"unknown provider": func(c *Config) {
 			c.Notifications.Enabled = true
@@ -593,7 +593,7 @@ func TestValidateRejectsBadNotificationConfiguration(t *testing.T) {
 			c.Notifications.Enabled = true
 			c.Notifications.Ingest.Enabled = true
 			c.Notifications.Muxplane.URL = "https://mx.example"
-			c.Notifications.Muxplane.Machine = "dev machine"
+			c.Notifications.Muxplane.Machine = "dev/box"
 		},
 	} {
 		config := validConfig(t)
@@ -609,6 +609,10 @@ func TestValidateAcceptsMuxplaneLinks(t *testing.T) {
 	config.Notifications.Enabled = true
 	config.Notifications.Ingest.Enabled = true
 	config.Notifications.Muxplane = NotificationsMuxplaneConfig{URL: "https://mx.example/", Machine: "kubernetes:muxplane:dev"}
+	if err := Validate(config); err != nil {
+		t.Fatal(err)
+	}
+	config.Notifications.Muxplane.Machine = "dev-"
 	if err := Validate(config); err != nil {
 		t.Fatal(err)
 	}
