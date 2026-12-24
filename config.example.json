@@ -42,12 +42,6 @@
     "enabled": false,
     "debounce": "3s",
     "ignoreDirectories": ["/tmp"],
-    "opencode": {
-      "baseUrl": "http://127.0.0.1:4096",
-      "desktopBaseUrl": "https://opencode.example.com",
-      "username": "",
-      "password": ""
-    },
     "opencode2": {
       "enabled": false,
       "baseUrl": "",
@@ -141,12 +135,6 @@
       "name": "OpenCode in tmux",
       "mode": "tmux",
       "command": "opencode ."
-    },
-    {
-      "id": "opencode2",
-      "name": "OpenCode 2 in tmux",
-      "mode": "tmux",
-      "command": "opencode2 ."
     }
   ],
   "customEntries": [
@@ -162,11 +150,6 @@
     {
       "name": "Open opencode",
       "command": "cd {{oproot}} && opencode {{path}}",
-      "runInPreferredShell": true
-    },
-    {
-      "name": "Open opencode2",
-      "command": "cd {{oproot}} && opencode2 {{path}}",
       "runInPreferredShell": true
     }
   ]

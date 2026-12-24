@@ -12,7 +12,6 @@ var harnessAvatarURL = map[Source]string{
 	SourceGrokCode:   "https://www.google.com/s2/favicons?domain=grok.com&sz=128",
 	SourceCodex:      "https://www.google.com/s2/favicons?domain=openai.com&sz=128",
 	SourceCopilotCLI: "https://www.google.com/s2/favicons?domain=github.com&sz=128",
-	SourceOpenCode:   "https://www.google.com/s2/favicons?domain=opencode.ai&sz=128",
 	SourceOpenCode2:  "https://www.google.com/s2/favicons?domain=opencode.ai&sz=128",
 }
 
@@ -30,7 +29,7 @@ func (p *discordProvider) Send(ctx context.Context, notification Notification) e
 	}
 	source := notification.Source
 	if source == "" {
-		source = SourceOpenCode
+		source = SourceOpenCode2
 	}
 	name := projectName(notification.ProjectDirectory)
 	if name == "" {

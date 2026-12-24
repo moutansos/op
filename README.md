@@ -535,12 +535,6 @@ The canonical file is JSON:
     "enabled": false,
     "debounce": "3s",
     "ignoreDirectories": [],
-    "opencode": {
-      "baseUrl": "",
-      "desktopBaseUrl": "",
-      "username": "",
-      "password": ""
-    },
     "opencode2": {
       "enabled": false,
       "baseUrl": "",
@@ -600,11 +594,6 @@ The canonical file is JSON:
     {
       "name": "Open opencode",
       "command": "cd {{oproot}} && opencode {{path}}",
-      "runInPreferredShell": true
-    },
-    {
-      "name": "Open opencode2",
-      "command": "cd {{oproot}} && opencode2 {{path}}",
       "runInPreferredShell": true
     }
   ]
@@ -692,8 +681,8 @@ are pattern matched.
 `aider`, `gemini`, and `grok`. Each definition takes a `name`, a `match` list of command names compared
 against the pane's foreground process, and optional `busyPatterns`, `promptPatterns`, and
 `approvalPatterns` regular expressions. Pattern lists are unioned with op's generic patterns rather
-than replacing them, so a definition only needs to carry what is specific to that agent. OpenCode 1
-matches `opencode`, `oc`, and `oca`; OpenCode 2 matches `opencode2`.
+than replacing them, so a definition only needs to carry what is specific to that agent. The
+`opencode` profile matches `opencode`, `oc`, and `oca`; `opencode2` matches the `opencode2` command.
 
 ```json
 {
@@ -722,45 +711,42 @@ Windows shell until the pane is restarted.
 
 ### Session Notifications
 
-`op serve` can watch OpenCode 1's `/global/event` SSE stream, OpenCode 2's `/api/event` stream, and
-accept hook payloads from Claude Code, Grok, Codex, and Copilot CLI, then push Discord, Microsoft
-Teams, generic webhook, or parent-instance notifications when a session becomes idle, asks a
-question, or needs permission. `POST /v1/notify` also accepts a `quota` notification from muxplane.
-Each `quotas` entry is one provider quota class (`low` or `out`) after subscriptions have already
-been pooled. Discord, Teams, and parent providers deliver that card. The generic webhook forwards
-it as event `quota` rather than a session event, and it is not stored as agent activity.
+`op serve` can watch OpenCode's `/api/event` SSE stream and accept hook payloads from Claude Code,
+Grok, Codex, and Copilot CLI, then push Discord, Microsoft Teams, generic webhook, or
+parent-instance notifications when a session becomes idle, asks a question, or needs permission.
+`POST /v1/notify` also accepts a `quota` notification from muxplane. Each `quotas` entry is one
+provider quota class (`low` or `out`) after subscriptions have already been pooled. Discord, Teams,
+and parent providers deliver that card. The generic webhook forwards it as event `quota` rather than
+a session event, and it is not stored as agent activity.
 
 This is independent of observational pane detection. SSE reports accurate idle/question/permission
 transitions for OpenCode server-mode sessions, including those with no tmux pane. The dashboard
 classifier is unchanged.
 
-`notifications.enabled` turns the whole feature off. When enabled, configure at least
-`notifications.opencode.baseUrl`, `notifications.opencode2.enabled`, or `notifications.ingest.enabled`.
-Idle notifications from OpenCode are sent only on a busy-to-idle transition after
-`notifications.debounce` (3s by default), and are cancelled if the session goes busy again. Subagent
-sessions are skipped. `ignoreDirectories` suppresses any session whose project path is that directory
-or below it.
+`notifications.enabled` turns the whole feature off. When enabled, set at least one of
+`notifications.opencode2.enabled` and `notifications.ingest.enabled`. Idle notifications from
+OpenCode are sent only on a busy-to-idle transition after `notifications.debounce` (3s by default),
+and are cancelled if the session goes busy again. Subagent sessions are skipped. `ignoreDirectories`
+suppresses any session whose project path is that directory or below it.
 
-OpenCode 1 and OpenCode 2 can be watched together. `notifications.opencode` is the v1 server
-(`http://127.0.0.1:4096` by convention). `notifications.opencode2.enabled` watches the v2 background
+OpenCode 2 or newer is required; OpenCode 1 is not supported, and a leftover `notifications.opencode`
+block is ignored with a warning. `notifications.opencode2.enabled` watches the OpenCode background
 service; leave `baseUrl` and `password` empty to discover them from
 `~/.local/state/opencode/service.json` (or `$XDG_STATE_HOME/opencode/service.json`). Set them
-explicitly to pin a specific v2 server. v2 auth is HTTP Basic with username `opencode`. When `op` runs
-in WSL and the v2 service runs on Windows, set `notifications.opencode2.windowsHost` to make requests
+explicitly to pin a specific server. Auth is HTTP Basic with username `opencode`. When `op` runs
+in WSL and the service runs on Windows, set `notifications.opencode2.windowsHost` to make requests
 through Windows' `curl.exe`; see [Windows-to-WSL delegation](docs/windows-wsl.md#session-notifications).
 
-v1 desktop links are `{desktopBaseUrl}/{base64url(directory)}/session/{id}`. v2 links are
-`{desktopBaseUrl}/server/{base64url(serverUrl)}/session/{id}` because the shared web UI can talk to
-more than one server. `notifications.opencode2.serverUrl` is that public URL as the frontend knows
-it; when it is empty, the resolved `baseUrl` is used. After the idle debounce, v2 also checks
-`/api/session/active` and skips the notification if the session is still running.
+Desktop links are `{desktopBaseUrl}/server/{base64url(serverUrl)}/session/{id}` because the shared
+web UI can talk to more than one server. `notifications.opencode2.serverUrl` is that public URL as
+the frontend knows it; when it is empty, the resolved `baseUrl` is used. After the idle debounce,
+`op` also checks `/api/session/active` and skips the notification if the session is still running.
 
-One OpenCode prompt is described twice (the asked event and the underlying tool part). `op`
-correlates both by tool call id and sends one card. Identical notifications for the same session
-inside 15 seconds are dropped as well. Grok session titles are read from
-`$GROK_HOME/sessions/<cwd>/<sessionId>/summary.json` (`generated_title`, then `session_summary`)
-when a hook is forwarded. Discord cards title the embed `{project} · {session}` and put the harness
-and machine in the webhook username.
+OpenCode prompts are correlated by request id and tool call id, so each one sends one card.
+Identical notifications for the same session inside 15 seconds are dropped as well. Grok session
+titles are read from `$GROK_HOME/sessions/<cwd>/<sessionId>/summary.json` (`generated_title`, then
+`session_summary`) when a hook is forwarded. Discord cards title the embed `{project} · {session}`
+and put the harness and machine in the webhook username.
 
 An OpenCode card has one **Open in OpenCode Desktop** button when `desktopBaseUrl` is set.
 `notifications.muxplane` adds **Open in app** and **Open in tmux** ahead of it, and the desktop

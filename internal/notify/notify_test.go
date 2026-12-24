@@ -17,12 +17,7 @@ import (
 )
 
 func TestDesktopURLMatchesOpenCodeRoute(t *testing.T) {
-	got := DesktopURL("https://opencode.example.com/", "/home/ben/source/repos/op", "ses_1")
-	want := "https://opencode.example.com/L2hvbWUvYmVuL3NvdXJjZS9yZXBvcy9vcA/session/ses_1"
-	if got != want {
-		t.Fatalf("DesktopURL() = %q, want %q", got, want)
-	}
-	if DesktopURL("", "/tmp", "ses_1") != "" {
+	if DesktopURLForServer("", "https://oc2.example.com", "ses_1") != "" {
 		t.Fatal("empty base URL should produce no desktop link")
 	}
 	server := DesktopURLForServer("https://beta.opencode.ai/", "https://oc2.example.com/", "ses_abc")
@@ -107,7 +102,7 @@ func TestWebhookProviderPostsNormalizedPayload(t *testing.T) {
 	defer server.Close()
 	provider := &webhookProvider{client: server.Client(), url: server.URL, method: http.MethodPost, headers: map[string]string{"X-Token": "secret"}}
 	err := provider.Send(context.Background(), Notification{
-		Type: TypeIdle, Source: SourceOpenCode, SessionID: "s1", SessionTitle: "title",
+		Type: TypeIdle, Source: SourceOpenCode2, SessionID: "s1", SessionTitle: "title",
 		ProjectDirectory: "/repos/op", Timestamp: time.Unix(1_700_000_000, 0).UTC(), Hostname: "box",
 	})
 	if err != nil {
@@ -145,11 +140,11 @@ func TestParseSessionStatusAndQuestion(t *testing.T) {
 func TestMonitorNotifiesOnBusyToIdle(t *testing.T) {
 	var mu sync.Mutex
 	var sent []Notification
-	monitor := newMonitor(&openCodeClient{client: &http.Client{}}, recordingSender{send: func(n Notification) {
+	monitor := newMonitor(&scriptedIdleClient{}, recordingSender{send: func(n Notification) {
 		mu.Lock()
 		sent = append(sent, n)
 		mu.Unlock()
-	}}, "https://desktop.example", 0, SourceOpenCode, nil)
+	}}, "https://desktop.example", 0, nil)
 	monitor.handleStatus(context.Background(), "/repos/op", sessionStatusEvent{SessionID: "s1", Status: "busy"})
 	monitor.handleStatus(context.Background(), "/repos/op", sessionStatusEvent{SessionID: "s1", Status: "idle"})
 	deadline := time.Now().Add(time.Second)
@@ -171,9 +166,9 @@ func TestMonitorNotifiesOnBusyToIdle(t *testing.T) {
 
 func TestMonitorSkipsInitialIdle(t *testing.T) {
 	var sent []Notification
-	monitor := newMonitor(&openCodeClient{client: &http.Client{}}, recordingSender{send: func(n Notification) {
+	monitor := newMonitor(&scriptedIdleClient{}, recordingSender{send: func(n Notification) {
 		sent = append(sent, n)
-	}}, "", 0, SourceOpenCode, nil)
+	}}, "", 0, nil)
 	monitor.handleStatus(context.Background(), "/repos/op", sessionStatusEvent{SessionID: "s1", Status: "idle"})
 	time.Sleep(30 * time.Millisecond)
 	if len(sent) != 0 {
@@ -381,13 +376,13 @@ func TestCanonicalizeOpenCode2URLRewritesWildcardHost(t *testing.T) {
 
 func TestEventDeduperCollapsesQuestionTwins(t *testing.T) {
 	deduper := newEventDeduper(time.Minute)
-	asked := questionEvent{ID: "que_1", SessionID: "ses_1", CallID: "call_1"}
-	part := questionEvent{ID: "ses_1:call_1", SessionID: "ses_1", CallID: "call_1"}
-	if !deduper.reserve(questionKeys(part)) {
+	first := questionEvent{ID: "que_1", SessionID: "ses_1", CallID: "call_1"}
+	twin := questionEvent{ID: "que_1b", SessionID: "ses_1", CallID: "call_1"}
+	if !deduper.reserve(questionKeys(first)) {
 		t.Fatal("first reservation should succeed")
 	}
-	if deduper.reserve(questionKeys(asked)) {
-		t.Fatal("tool-part and question.asked sharing a call id must collapse")
+	if deduper.reserve(questionKeys(twin)) {
+		t.Fatal("questions sharing a call id must collapse")
 	}
 	other := questionEvent{ID: "que_2", SessionID: "ses_1"}
 	if !deduper.reserve(questionKeys(other)) {
@@ -417,7 +412,7 @@ func TestNotifierDropsDuplicateWithinWindow(t *testing.T) {
 	notifier := NewNotifier([]Provider{recordingProvider{send: func(n Notification) { sent = append(sent, n) }}}, nil, nil)
 	now := time.Now()
 	notifier.now = func() time.Time { return now }
-	first := Notification{Type: TypeIdle, Source: SourceOpenCode, SessionID: "s1", Hostname: "box"}
+	first := Notification{Type: TypeIdle, Source: SourceOpenCode2, SessionID: "s1", Hostname: "box"}
 	if err := notifier.Send(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}
@@ -438,28 +433,6 @@ func TestNotifierDropsDuplicateWithinWindow(t *testing.T) {
 	}
 	if len(sent) != 3 {
 		t.Fatalf("duplicate after the window should send, got %d", len(sent))
-	}
-}
-
-func TestLegacyQuestionUsesCallID(t *testing.T) {
-	payload := []byte(`{"type":"message.part.updated","properties":{"part":{"type":"tool","tool":"question","sessionID":"ses_1","callID":"call_1","state":{"status":"running","input":{"questions":[{"question":"Ship it?"}]}}}}}`)
-	event, ok := parseLegacyQuestion(payload)
-	if !ok || event.ID != "ses_1:call_1" || event.CallID != "call_1" {
-		t.Fatalf("legacy question = %+v ok=%v", event, ok)
-	}
-}
-
-func TestMonitorDropsLegacyTwinAfterQuestionAsked(t *testing.T) {
-	var sent []Notification
-	monitor := newMonitor(&openCodeClient{client: &http.Client{}}, recordingSender{send: func(n Notification) {
-		sent = append(sent, n)
-	}}, "", 0, SourceOpenCode, nil)
-	asked := []byte(`{"type":"question.asked","properties":{"id":"que_1","sessionID":"ses_1","tool":{"callID":"call_1"},"questions":[{"question":"Ship it?"}]}}`)
-	part := []byte(`{"type":"message.part.updated","properties":{"part":{"type":"tool","tool":"question","sessionID":"ses_1","callID":"call_1","state":{"status":"running","input":{"questions":[{"question":"Ship it?"}]}}}}}`)
-	monitor.handlePayload(context.Background(), "/repos/op", part)
-	monitor.handlePayload(context.Background(), "/repos/op", asked)
-	if len(sent) != 1 || sent[0].Question != "Ship it?" {
-		t.Fatalf("sent = %+v", sent)
 	}
 }
 
@@ -497,7 +470,7 @@ func TestMonitorSkipsIdleWhileSessionStillActive(t *testing.T) {
 		mu.Lock()
 		sent = append(sent, n)
 		mu.Unlock()
-	}}, "https://beta.example", 0, SourceOpenCode2, nil)
+	}}, "https://beta.example", 0, nil)
 	monitor.serverURL = "https://oc2.example.com"
 	monitor.handleStatus(context.Background(), "/repos/op", sessionStatusEvent{SessionID: "s1", Status: "busy"})
 	monitor.handleStatus(context.Background(), "/repos/op", sessionStatusEvent{SessionID: "s1", Status: "idle"})
@@ -538,7 +511,7 @@ func TestDiscordEmbedTitlesProjectAndSession(t *testing.T) {
 	defer server.Close()
 	provider := &discordProvider{client: server.Client(), webhookURL: server.URL}
 	err := provider.Send(context.Background(), Notification{
-		Type: TypeIdle, Source: SourceOpenCode, SessionID: "ses_1", SessionTitle: "Fix auth",
+		Type: TypeIdle, Source: SourceOpenCode2, SessionID: "ses_1", SessionTitle: "Fix auth",
 		ProjectDirectory: "/repos/op", Hostname: "devbox.example", Timestamp: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	if err != nil {
@@ -638,7 +611,7 @@ func TestTeamsCardOffersTheSameLinks(t *testing.T) {
 	defer server.Close()
 	provider := &teamsProvider{client: server.Client(), webhookURL: server.URL, links: muxplaneLinks{url: "https://mx.example", machine: "kubernetes:muxplane:dev"}}
 	err := provider.Send(context.Background(), Notification{
-		Type: TypeIdle, Source: SourceOpenCode, SessionID: "ses_abc", DesktopURL: "https://oc.example/s",
+		Type: TypeIdle, Source: SourceOpenCode2, SessionID: "ses_abc", DesktopURL: "https://oc.example/s",
 		Timestamp: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	if err != nil {

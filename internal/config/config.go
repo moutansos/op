@@ -116,7 +116,6 @@ type NotificationsConfig struct {
 	Enabled           bool                         `json:"enabled"`
 	Debounce          Duration                     `json:"debounce"`
 	IgnoreDirectories []string                     `json:"ignoreDirectories"`
-	OpenCode          NotificationsOpenCodeConfig  `json:"opencode"`
 	OpenCode2         NotificationsOpenCode2Config `json:"opencode2"`
 	Ingest            NotificationsIngestConfig    `json:"ingest"`
 	Muxplane          NotificationsMuxplaneConfig  `json:"muxplane"`
@@ -130,14 +129,6 @@ type NotificationsConfig struct {
 type NotificationsMuxplaneConfig struct {
 	URL     string `json:"url"`
 	Machine string `json:"machine"`
-}
-
-// NotificationsOpenCodeConfig connects to an OpenCode 1 server's global SSE stream.
-type NotificationsOpenCodeConfig struct {
-	BaseURL        string `json:"baseUrl"`
-	DesktopBaseURL string `json:"desktopBaseUrl"`
-	Username       string `json:"username"`
-	Password       string `json:"password"`
 }
 
 // NotificationsOpenCode2Config connects to an OpenCode 2 background service.

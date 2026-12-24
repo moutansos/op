@@ -31,11 +31,7 @@ type attentionKey struct {
 type eventClient interface {
 	watch(ctx context.Context, handle func(string, json.RawMessage)) error
 	fetchSessionInfo(ctx context.Context, sessionID, directory string) (sessionInfo, bool)
-}
-
-// idleConfirmer reports whether a session is still running after debounce.
-// OpenCode 2 implements it against /api/session/active; v1 does not.
-type idleConfirmer interface {
+	// confirmIdle reports whether a session has really stopped after debounce.
 	confirmIdle(ctx context.Context, sessionID string) bool
 }
 
@@ -45,33 +41,26 @@ type Monitor struct {
 	desktopURL string
 	serverURL  string
 	debounce   time.Duration
-	source     Source
 	logger     *slog.Logger
 
-	mu                 sync.Mutex
-	sessions           map[string]sessionState
-	pending            map[string]*time.Timer
-	subagents          map[string]struct{}
-	questions          *eventDeduper
-	permissions        *eventDeduper
-	attention          map[attentionKey]Observation
-	sawQuestionAsked   bool
-	sawPermissionAsked bool
+	mu          sync.Mutex
+	sessions    map[string]sessionState
+	pending     map[string]*time.Timer
+	subagents   map[string]struct{}
+	questions   *eventDeduper
+	permissions *eventDeduper
+	attention   map[attentionKey]Observation
 }
 
-func newMonitor(client eventClient, notifier Sender, desktopURL string, debounce time.Duration, source Source, logger *slog.Logger) *Monitor {
+func newMonitor(client eventClient, notifier Sender, desktopURL string, debounce time.Duration, logger *slog.Logger) *Monitor {
 	if logger == nil {
 		logger = slog.Default()
-	}
-	if source == "" {
-		source = SourceOpenCode
 	}
 	return &Monitor{
 		client:      client,
 		notifier:    notifier,
 		desktopURL:  desktopURL,
 		debounce:    debounce,
-		source:      source,
 		logger:      logger,
 		sessions:    map[string]sessionState{},
 		pending:     map[string]*time.Timer{},
@@ -91,7 +80,7 @@ func (m *Monitor) Run(ctx context.Context) error {
 
 func (m *Monitor) handlePayload(ctx context.Context, directory string, payload json.RawMessage) {
 	switch payloadType(payload) {
-	case "question.replied", "question.rejected", "question.resolved", "permission.replied", "permission.rejected", "permission.resolved", "session.deleted":
+	case "question.replied", "question.rejected", "permission.replied", "permission.rejected", "session.deleted":
 		m.handleLifecycle(directory, payload)
 	case "session.status":
 		event, ok := parseSessionStatus(payload)
@@ -101,42 +90,10 @@ func (m *Monitor) handlePayload(ctx context.Context, directory string, payload j
 	case "question.asked":
 		event, ok := parseQuestionAsked(payload)
 		if ok {
-			m.mu.Lock()
-			m.sawQuestionAsked = true
-			m.mu.Unlock()
-			m.handleQuestion(ctx, directory, event)
-		}
-	case "message.part.updated":
-		// The tool part usually arrives before question.asked, so the latch
-		// rarely suppresses that twin — call-id correlation does. It does drop
-		// a later part with no ask behind it, which is what a denied question
-		// permission looks like.
-		m.mu.Lock()
-		seen := m.sawQuestionAsked
-		m.mu.Unlock()
-		if seen {
-			return
-		}
-		event, ok := parseLegacyQuestion(payload)
-		if ok {
 			m.handleQuestion(ctx, directory, event)
 		}
 	case "permission.asked":
 		event, ok := parsePermissionAsked(payload)
-		if ok {
-			m.mu.Lock()
-			m.sawPermissionAsked = true
-			m.mu.Unlock()
-			m.handlePermission(ctx, directory, event)
-		}
-	case "permission.updated":
-		m.mu.Lock()
-		seen := m.sawPermissionAsked
-		m.mu.Unlock()
-		if seen {
-			return
-		}
-		event, ok := parseLegacyPermission(payload)
 		if ok {
 			m.handlePermission(ctx, directory, event)
 		}
@@ -146,7 +103,7 @@ func (m *Monitor) handlePayload(ctx context.Context, directory string, payload j
 func (m *Monitor) handleStatus(ctx context.Context, directory string, event sessionStatusEvent) {
 	activity := domain.AgentActivityUnknown
 	switch event.Status {
-	case "busy", "retry":
+	case "busy":
 		activity = domain.AgentActivityWorking
 	case "idle":
 		activity = domain.AgentActivityIdle
@@ -155,7 +112,7 @@ func (m *Monitor) handleStatus(ctx context.Context, directory string, event sess
 		m.mu.Lock()
 		m.clearAttentionLocked(event.SessionID)
 		m.mu.Unlock()
-		observe(m.notifier, Observation{Source: m.source, SessionID: event.SessionID,
+		observe(m.notifier, Observation{Source: SourceOpenCode2, SessionID: event.SessionID,
 			ProjectDirectory: directory, Activity: activity, Detail: event.Status,
 			Timestamp: time.Now(), Coverage: CoverageNative})
 	}
@@ -199,14 +156,12 @@ func (m *Monitor) flushIdle(ctx context.Context, directory, sessionID string) {
 		m.mu.Unlock()
 		return
 	}
-	if confirmer, ok := m.client.(idleConfirmer); ok {
-		if !confirmer.confirmIdle(ctx, sessionID) {
-			m.mu.Lock()
-			m.sessions[sessionID] = sessionState{status: "busy", lastSeen: time.Now()}
-			m.mu.Unlock()
-			m.logger.Info("session still active on server, skipping idle notification", "session", sessionID)
-			return
-		}
+	if !m.client.confirmIdle(ctx, sessionID) {
+		m.mu.Lock()
+		m.sessions[sessionID] = sessionState{status: "busy", lastSeen: time.Now()}
+		m.mu.Unlock()
+		m.logger.Info("session still active on server, skipping idle notification", "session", sessionID)
+		return
 	}
 	title := info.Title
 	if title == "" {
@@ -215,12 +170,12 @@ func (m *Monitor) flushIdle(ctx context.Context, directory, sessionID string) {
 	directory = firstNonEmpty(info.Directory, directory)
 	_ = m.notifier.Send(alreadyObserved(ctx), Notification{
 		Type:             TypeIdle,
-		Source:           m.source,
+		Source:           SourceOpenCode2,
 		SessionID:        sessionID,
 		SessionTitle:     title,
 		ProjectID:        info.ProjectID,
 		ProjectDirectory: directory,
-		DesktopURL:       m.desktopLink(directory, sessionID),
+		DesktopURL:       DesktopURLForServer(m.desktopURL, m.serverURL, sessionID),
 		Timestamp:        time.Now(),
 	})
 }
@@ -252,12 +207,12 @@ func (m *Monitor) handleQuestion(ctx context.Context, directory string, event qu
 	directory = firstNonEmpty(info.Directory, directory)
 	_ = m.sendAttention(ctx, event.ID, Notification{
 		Type:             TypeQuestion,
-		Source:           m.source,
+		Source:           SourceOpenCode2,
 		SessionID:        event.SessionID,
 		SessionTitle:     title,
 		ProjectID:        info.ProjectID,
 		ProjectDirectory: directory,
-		DesktopURL:       m.desktopLink(directory, event.SessionID),
+		DesktopURL:       DesktopURLForServer(m.desktopURL, m.serverURL, event.SessionID),
 		Timestamp:        time.Now(),
 		Question:         formatQuestionText(event),
 		Choices:          buildQuestionChoices(event),
@@ -289,12 +244,12 @@ func (m *Monitor) handlePermission(ctx context.Context, directory string, event 
 	directory = firstNonEmpty(info.Directory, directory)
 	_ = m.sendAttention(ctx, event.ID, Notification{
 		Type:             TypePermission,
-		Source:           m.source,
+		Source:           SourceOpenCode2,
 		SessionID:        event.SessionID,
 		SessionTitle:     title,
 		ProjectID:        info.ProjectID,
 		ProjectDirectory: directory,
-		DesktopURL:       m.desktopLink(directory, event.SessionID),
+		DesktopURL:       DesktopURLForServer(m.desktopURL, m.serverURL, event.SessionID),
 		Timestamp:        time.Now(),
 		PermissionTitle:  event.Title,
 		PermissionType:   event.PermissionType,
@@ -363,7 +318,7 @@ func (m *Monitor) handleLifecycle(directory string, payload json.RawMessage) {
 	m.mu.Unlock()
 	// Resolution clears attention but does not itself prove resumed execution.
 	activity := domain.AgentActivityUnknown
-	observe(m.notifier, Observation{Source: m.source, SessionID: id,
+	observe(m.notifier, Observation{Source: SourceOpenCode2, SessionID: id,
 		ProjectID:        firstNonEmpty(event.Properties.ProjectID, event.Properties.Info.ProjectID),
 		ProjectDirectory: firstNonEmpty(event.Properties.Info.Directory, directory),
 		Activity:         activity, Detail: event.Type, Terminated: terminated,
@@ -437,13 +392,6 @@ func (m *Monitor) sendAttention(ctx context.Context, requestID string, notificat
 	observe(m.notifier, observation)
 	m.mu.Unlock()
 	return m.notifier.Send(alreadyObserved(ctx), notification)
-}
-
-func (m *Monitor) desktopLink(directory, sessionID string) string {
-	if m.source == SourceOpenCode2 {
-		return DesktopURLForServer(m.desktopURL, m.serverURL, sessionID)
-	}
-	return DesktopURL(m.desktopURL, directory, sessionID)
 }
 
 func formatQuestionText(event questionEvent) string {
