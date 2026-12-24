@@ -63,7 +63,9 @@ func readSettingsFile(host Host) (settingsFile, []string, error) {
 		}
 		return settingsFile{}, nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
-	targets := map[string]*string{"distro": &result.settings.Distro, "op": &result.settings.Op}
+	// build.ps1 reads windowsOp to know where to install op.exe.
+	var windowsOp string
+	targets := map[string]*string{"distro": &result.settings.Distro, "op": &result.settings.Op, "windowsOp": &windowsOp}
 	var warnings []string
 	for name, raw := range fields {
 		target, known := targets[name]

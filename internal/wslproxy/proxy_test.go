@@ -140,7 +140,7 @@ func settingsHost(lookup map[string]string, settings string) *fakeHost {
 }
 
 func TestRunUsesSettingsFileAndLetsEnvironmentOverrideIt(t *testing.T) {
-	file := `{"distro": "Ubuntu-22.04", "op": "/home/ben/.local/bin/op"}`
+	file := `{"distro": "Ubuntu-22.04", "op": "/home/ben/.local/bin/op", "windowsOp": "C:\\tools\\op.exe"}`
 	tests := []struct {
 		name       string
 		lookup     map[string]string
@@ -155,7 +155,7 @@ func TestRunUsesSettingsFileAndLetsEnvironmentOverrideIt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			host := settingsHost(test.lookup, file)
 			var stderr bytes.Buffer
-			if code := Run([]string{"projects"}, host, &stderr); code != 0 {
+			if code := Run([]string{"projects"}, host, &stderr); code != 0 || stderr.Len() != 0 {
 				t.Fatalf("Run() code = %d, stderr = %q", code, stderr.String())
 			}
 			args := host.calls[0].Args

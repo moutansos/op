@@ -41,7 +41,9 @@ wsl.exe --cd "$PWD" --exec sh -c 'install -Dm755 .build_output/op "$HOME/.local/
 
 `./build.ps1 -Build` does the same in one step. It installs the Linux binary to the `op` path
 selected by `OP_WSL_OP` or `%APPDATA%\op\wsl.json` (default `~/.local/bin/op`) in the selected
-distribution. The Windows proxy is written to `.build_output/op.exe` but not installed.
+distribution. It installs the Windows proxy to the path selected by `OP_WINDOWS_OP` or `windowsOp` in
+the same file (default `%LOCALAPPDATA%\Programs\op\op.exe`), including while `op.exe` is running.
+It does not change `PATH`, so add that directory yourself.
 
 Install `wl-clipboard` and `xclip` in the distribution (`sudo apt install wl-clipboard xclip`).
 The terminal UI library probes `PATH` for clipboard tools when every `op` process starts. When
@@ -72,9 +74,10 @@ settings live in a Windows-side file rather than in the Linux `config.json`. The
 | --- | --- | --- |
 | `distro` | `OP_WSL_DISTRO` | Selects the WSL distribution passed to `wsl.exe --distribution`. The default WSL distribution is used when unset. |
 | `op` | `OP_WSL_OP` | Selects this project's Linux executable. It must be an absolute Linux path. |
+| `windowsOp` | `OP_WINDOWS_OP` | Where `build.ps1` installs `op.exe`. It must be an absolute Windows path and may contain variables such as `%LOCALAPPDATA%`. The proxy itself does not use it. |
 
 A non-empty environment variable overrides the matching setting, which is useful for pointing one
-shell at a development build. Both fields are optional. A missing file uses the defaults. Invalid
+shell at a development build. Every field is optional. A missing file uses the defaults. Invalid
 JSON, a non-string value, or a relative `op` path exits with status 2 and names the file. Unknown
 fields only produce a warning.
 
