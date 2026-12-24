@@ -404,7 +404,7 @@ func collectAgentDefinitionUnknown(data json.RawMessage, warnings *[]Warning) {
 	collectArrayUnknown(
 		object["definitions"],
 		"agents.definitions",
-		set("name", "match", "busyPatterns", "promptPatterns", "approvalPatterns"),
+		set("name", "match", "busyPatterns", "promptPatterns", "permissionPatterns", "approvalPatterns"),
 		"", nil, warnings,
 	)
 }

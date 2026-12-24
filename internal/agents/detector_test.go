@@ -227,6 +227,50 @@ func TestNewScreenQuietPromptIsIdle(t *testing.T) {
 	}
 }
 
+func TestAntigravityPaneActivity(t *testing.T) {
+	detector := newTestDetector(t)
+	pane := Pane{PaneID: "%3", Foreground: Foreground{PID: 53, Args: []string{"/home/user/.local/bin/agy"}, Valid: true}}
+	const prompt = "────────────\n>\n────────────\n? for shortcuts        Gemini Hydrogen · high"
+	const fresh = "Antigravity CLI 1.6.4\n" + prompt
+	const busy = "Thinking... (esc to cancel)\n" + prompt
+	const done = "Done.\n" + prompt
+	frames := []struct {
+		screen string
+		want   domain.AgentActivity
+	}{
+		{fresh, domain.AgentActivityStarting},
+		{fresh, domain.AgentActivityIdle},
+		{busy, domain.AgentActivityWorking},
+		{busy, domain.AgentActivityWorking},
+		{"Run this command?\n> Yes, proceed", domain.AgentActivityAwaitingApproval},
+		{"Allow calling this tool?\n> Yes, allow tool call\n  No, deny tool call", domain.AgentActivityPermissionRequired},
+		{"Allow calling this tool?\n" + busy, domain.AgentActivityWorking},
+		{done, domain.AgentActivityWorking},
+		{done, domain.AgentActivityAwaitingInput},
+	}
+	capturer := newScreens(map[string][]string{})
+	for _, frame := range frames {
+		capturer.screens[pane.PaneID] = append(capturer.screens[pane.PaneID], frame.screen)
+	}
+	for i, frame := range frames {
+		states := detector.Classify(context.Background(), time.Unix(int64(i*5), 0), []Pane{pane}, capturer)
+		if len(states) != 1 || states[0].AgentName != "antigravity" || states[0].Activity != frame.want {
+			t.Fatalf("frame %d: got %+v, want antigravity %s", i, states, frame.want)
+		}
+	}
+}
+
+func TestAntigravityWorkspaceTrustOnFirstSample(t *testing.T) {
+	detector := newTestDetector(t)
+	pane := Pane{PaneID: "%1", Command: "agy.exe"}
+	const trust = "Do you trust the contents of this project?"
+	capturer := newScreens(map[string][]string{"%1": {"Accessing workspace:\n/app\n" + trust + "\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm"}})
+	states := detector.Classify(context.Background(), time.Now(), []Pane{pane}, capturer)
+	if len(states) != 1 || states[0].AgentName != "antigravity" || states[0].Activity != domain.AgentActivityAwaitingApproval || states[0].Detail != trust {
+		t.Fatalf("workspace trust = %+v", states)
+	}
+}
+
 func TestGrokFreshPromptIsIdleAfterStartupRepaint(t *testing.T) {
 	detector := newTestDetector(t)
 	capturer := newScreens(map[string][]string{"%9": {"Starting Grok...", grokFreshScreen, grokFreshScreen}})

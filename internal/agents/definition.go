@@ -45,6 +45,8 @@ type Definition struct {
 	// PromptPatterns mark a terminal that is offering the operator an input
 	// line. They are only consulted once the pane has gone quiet.
 	PromptPatterns []string
+	// PermissionPatterns mark requests for access to a tool or resource.
+	PermissionPatterns []string
 	// ApprovalPatterns mark an explicit confirmation dialog. They take
 	// precedence over quiescence because such a dialog is a hard block whether
 	// or not it just finished rendering.
@@ -171,6 +173,19 @@ func Builtins() []Definition {
 			Match: []string{"gemini"},
 		},
 		{
+			// The normal > prompt and ? for shortcuts footer are generic.
+			Name:         "antigravity",
+			Match:        []string{"agy"},
+			BusyPatterns: []string{`(?im)\besc to cancel\)?[ \t]*$`},
+			PermissionPatterns: []string{
+				`(?im)^[ \t]*Allow (access to this (file|URL)|calling this tool)\?[ \t]*$`,
+				`(?im)^[ \t]*>?[ \t]*Yes, allow (once|access|tool call)[ \t]*$`,
+			},
+			ApprovalPatterns: []string{
+				`(?im)^[ \t]*(Do you trust the contents of this project|Run this command|Accept this file edit)\?[ \t]*$`,
+			},
+		},
+		{
 			Name:  "grok",
 			Match: []string{"grok"},
 		},
@@ -209,7 +224,7 @@ func compile(definitions []Definition) ([]compiledDefinition, error) {
 		if err != nil {
 			return nil, err
 		}
-		permission, err := compilePatterns(name, "permissionPatterns", nil, genericPermissionPatterns)
+		permission, err := compilePatterns(name, "permissionPatterns", definition.PermissionPatterns, genericPermissionPatterns)
 		if err != nil {
 			return nil, err
 		}

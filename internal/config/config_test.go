@@ -465,7 +465,7 @@ func TestAgentDefinitionsReplaceBuiltinsWhenConfigured(t *testing.T) {
 
 func TestMigrateReadsAgentsBlock(t *testing.T) {
 	data := `{"agents":{"enabled":false,"quietAfter":"3s","idleAfter":"2m","scanLines":8,
-		"definitions":[{"name":"mine","match":["mine"],"busyPatterns":["working"]}]}}`
+		"definitions":[{"name":"mine","match":["mine"],"busyPatterns":["working"],"permissionPatterns":["allow access"]}]}}`
 	config, warnings, err := Migrate([]byte(data))
 	if err != nil {
 		t.Fatalf("Migrate() error = %v", err)
@@ -484,6 +484,9 @@ func TestMigrateReadsAgentsBlock(t *testing.T) {
 	}
 	if len(config.Agents.Definitions) != 1 || config.Agents.Definitions[0].BusyPatterns[0] != "working" {
 		t.Fatalf("agent definitions = %+v", config.Agents.Definitions)
+	}
+	if got := config.AgentDefinitions()[0].PermissionPatterns; len(got) != 1 || got[0] != "allow access" {
+		t.Fatalf("permission patterns = %v", got)
 	}
 }
 
@@ -639,6 +642,9 @@ func TestValidateRejectsBadAgentConfiguration(t *testing.T) {
 		"empty match entry":   func(c *Config) { c.Agents.Definitions = []AgentDefinition{{Name: "a", Match: []string{""}}} },
 		"invalid regexp":      func(c *Config) { c.Agents.Definitions = []AgentDefinition{{Name: "a", PromptPatterns: []string{"("}}} },
 		"invalid busy regexp": func(c *Config) { c.Agents.Definitions = []AgentDefinition{{Name: "a", BusyPatterns: []string{"["}}} },
+		"invalid permission regexp": func(c *Config) {
+			c.Agents.Definitions = []AgentDefinition{{Name: "a", PermissionPatterns: []string{"["}}}
+		},
 	} {
 		config := validConfig(t)
 		mutate(&config)

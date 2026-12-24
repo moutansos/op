@@ -689,11 +689,13 @@ idle instead of assumed to be mid-task. `agents.scanLines` bounds how many trail
 are pattern matched.
 
 `agents.definitions` replaces the built-in profiles for `opencode`, `opencode2`, `claude`, `codex`,
-`aider`, `gemini`, and `grok`. Each definition takes a `name`, a `match` list of command names compared
-against the pane's foreground process, and optional `busyPatterns`, `promptPatterns`, and
+`aider`, `gemini`, `antigravity`, and `grok`. Each definition takes a `name`, a `match` list of command names compared
+against the pane's foreground process, and optional `busyPatterns`, `promptPatterns`, `permissionPatterns`, and
 `approvalPatterns` regular expressions. Pattern lists are unioned with op's generic patterns rather
 than replacing them, so a definition only needs to carry what is specific to that agent. OpenCode 1
 matches `opencode`, `oc`, and `oca`; OpenCode 2 matches `opencode2`.
+Antigravity CLI matches `agy`. Run it in a tmux pane to track its activity, workspace trust
+prompt, tool permissions and confirmations on the dashboard and in `/v1/stats`.
 
 ```json
 {
@@ -1084,7 +1086,7 @@ internet access.
 
 `GET /v1/harnesses` lists the coding agents installed on this machine: the
 ones op can start (`opencode`, `claude`, `codex`) and the ones it only
-recognizes in panes (`grok`, `gemini`, `aider`, `copilot`). Each has its path,
+recognizes in panes (`grok`, `gemini`, `aider`, `copilot`, `antigravity`). Each has its path,
 version, whether a run can use it (`launchable`), and if not, why (`detail`).
 tmux is listed too. op looks on its own `PATH` and then in the usual per-user
 install directories (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`,
