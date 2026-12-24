@@ -94,6 +94,10 @@ var genericNewScreenPatterns = []string{
 	`(?i)\bnew session\b`,
 	`(?i)\brecent sessions?\b`,
 	`(?is)\bask anything\b[\s\S]*\btab agents\b`,
+	// agy repaints its logo as account and model details load. Require the
+	// empty composer directly after the logo or announcement, since the
+	// banner can remain visible above a short conversation.
+	`(?m)^[ \t]*▄▀▀▄[ \t]+Antigravity CLI [^\n]+\n(?:[ \t]*[▄▀][^\n]*\n){4}(?:[ \t]*(?:┃[^\n]*)?\n)*[ \t]*─+\n>[ \t]*\n─+`,
 }
 
 // genericPermissionPatterns recognize hard permission prompts. They are checked
@@ -178,11 +182,12 @@ func Builtins() []Definition {
 			Match:        []string{"agy"},
 			BusyPatterns: []string{`(?im)\besc to cancel\)?[ \t]*$`},
 			PermissionPatterns: []string{
-				`(?im)^[ \t]*Allow (access to this (file|URL)|calling this tool)\?[ \t]*$`,
-				`(?im)^[ \t]*>?[ \t]*Yes, allow (once|access|tool call)[ \t]*$`,
+				`(?im)^[ \t]*(?:🔓[ \t]*)?Allow (access to this (file|URL)|creation of this file|calling this tool|administrator elevation|sandbox bypass for command execution)\?[ \t]*$`,
 			},
 			ApprovalPatterns: []string{
 				`(?im)^[ \t]*(Do you trust the contents of this project|Run this command|Accept this file edit)\?[ \t]*$`,
+				// When the question has scrolled off, the choices still block.
+				`(?im)^[ \t]*>?[ \t]*Yes, allow (once|access|tool call|creation)[ \t]*$`,
 			},
 		},
 		{

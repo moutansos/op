@@ -227,23 +227,35 @@ func TestNewScreenQuietPromptIsIdle(t *testing.T) {
 	}
 }
 
+const agyBanner = `
+      ▄▀▀▄        Antigravity CLI 1.6.4
+     ▀▀▀▀▀▀       user@example.com
+    ▀▀▀▀▀▀▀▀      Gemini Hydrogen (High)
+   ▄▀▀    ▀▀▄     ~/app
+  ▄▀▀      ▀▀▄
+
+`
+
+const agyPrompt = "────────────\n>\n────────────\n? for shortcuts        Gemini Hydrogen · high"
+
 func TestAntigravityPaneActivity(t *testing.T) {
 	detector := newTestDetector(t)
 	pane := Pane{PaneID: "%3", Foreground: Foreground{PID: 53, Args: []string{"/home/user/.local/bin/agy"}, Valid: true}}
-	const prompt = "────────────\n>\n────────────\n? for shortcuts        Gemini Hydrogen · high"
-	const fresh = "Antigravity CLI 1.6.4\n" + prompt
-	const busy = "Thinking... (esc to cancel)\n" + prompt
-	const done = "Done.\n" + prompt
+	const fresh = agyBanner + agyPrompt
+	const busy = "Thinking... (esc to cancel)\n" + agyPrompt
+	const done = agyBanner + "Done.\n" + agyPrompt
 	frames := []struct {
 		screen string
 		want   domain.AgentActivity
 	}{
 		{fresh, domain.AgentActivityStarting},
 		{fresh, domain.AgentActivityIdle},
+		{agyBanner + " ┃ Introducing Gemini Helium\n ┃ esc to dismiss\n" + agyPrompt, domain.AgentActivityIdle},
 		{busy, domain.AgentActivityWorking},
 		{busy, domain.AgentActivityWorking},
 		{"Run this command?\n> Yes, proceed", domain.AgentActivityAwaitingApproval},
 		{"Allow calling this tool?\n> Yes, allow tool call\n  No, deny tool call", domain.AgentActivityPermissionRequired},
+		{"> Yes, allow creation\n  No, deny creation", domain.AgentActivityAwaitingApproval},
 		{"Allow calling this tool?\n" + busy, domain.AgentActivityWorking},
 		{done, domain.AgentActivityWorking},
 		{done, domain.AgentActivityAwaitingInput},
@@ -260,14 +272,38 @@ func TestAntigravityPaneActivity(t *testing.T) {
 	}
 }
 
-func TestAntigravityWorkspaceTrustOnFirstSample(t *testing.T) {
+func TestAntigravityWorkspaceTrustThenIdle(t *testing.T) {
 	detector := newTestDetector(t)
 	pane := Pane{PaneID: "%1", Command: "agy.exe"}
 	const trust = "Do you trust the contents of this project?"
-	capturer := newScreens(map[string][]string{"%1": {"Accessing workspace:\n/app\n" + trust + "\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm"}})
-	states := detector.Classify(context.Background(), time.Now(), []Pane{pane}, capturer)
+	const dialog = "Accessing workspace:\n/app\n" + trust + "\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm"
+	capturer := newScreens(map[string][]string{"%1": {dialog, agyBanner + agyPrompt}})
+	start := time.Now()
+	states := detector.Classify(context.Background(), start, []Pane{pane}, capturer)
 	if len(states) != 1 || states[0].AgentName != "antigravity" || states[0].Activity != domain.AgentActivityAwaitingApproval || states[0].Detail != trust {
 		t.Fatalf("workspace trust = %+v", states)
+	}
+	detector.Classify(context.Background(), start.Add(5*time.Second), []Pane{pane}, capturer)
+	states = detector.Classify(context.Background(), start.Add(10*time.Second), []Pane{pane}, capturer)
+	if states[0].Activity != domain.AgentActivityIdle {
+		t.Fatalf("after accepting trust = %+v", states)
+	}
+}
+
+func TestAntigravityPermissionDetail(t *testing.T) {
+	pane := Pane{PaneID: "%3", Command: "agy"}
+	for question, choice := range map[string]string{
+		"Allow calling this tool?":                      "Yes, allow tool call",
+		"Allow creation of this file?":                  "Yes, allow creation",
+		"Allow access to this URL?":                     "Yes, allow access",
+		"Allow administrator elevation?":                "Yes, elevate",
+		"🔓 Allow sandbox bypass for command execution?": "Yes, allow once",
+	} {
+		capturer := newScreens(map[string][]string{"%3": {question + "\n> " + choice}})
+		states := newTestDetector(t).Classify(context.Background(), time.Now(), []Pane{pane}, capturer)
+		if len(states) != 1 || states[0].Activity != domain.AgentActivityPermissionRequired || states[0].Detail != question {
+			t.Errorf("%q: got %+v", question, states)
+		}
 	}
 }
 

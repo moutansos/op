@@ -696,6 +696,8 @@ than replacing them, so a definition only needs to carry what is specific to tha
 matches `opencode`, `oc`, and `oca`; OpenCode 2 matches `opencode2`.
 Antigravity CLI matches `agy`. Run it in a tmux pane to track its activity, workspace trust
 prompt, tool permissions and confirmations on the dashboard and in `/v1/stats`.
+If you copied `config.example.json`, remove the example `agents.definitions` list or set it to
+`[]` to enable all built-in profiles.
 
 ```json
 {
