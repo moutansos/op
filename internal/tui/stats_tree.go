@@ -108,6 +108,11 @@ func formatCPU(percent float64, available bool) string {
 	return fmt.Sprintf("%.1f%%", percent)
 }
 
+type statsSession struct {
+	label   string
+	windows []statsWindow
+}
+
 type statsWindow struct {
 	label string
 	panes []statsPane
@@ -118,20 +123,32 @@ type statsPane struct {
 	process domain.PaneProcessStats
 }
 
-// statsWindows groups pane statistics the way the Tmux panel does. Without a
-// tmux snapshot they are grouped by the window names they carry.
-func (m Model) statsWindows() (string, []statsWindow) {
+// statsSessions groups pane statistics the way the Tmux panel does. Without a
+// tmux snapshot they are grouped by the window names they carry. Panes of other
+// multiplexers are left out when their processes cannot be measured, which is
+// the case for Windows terminals seen from WSL.
+func (m Model) statsSessions() []statsSession {
 	processes := m.processesByPane()
-	if session := m.tmux.Session; session != nil {
-		windows := make([]statsWindow, 0, len(session.Windows))
-		for _, window := range session.Windows {
-			grouped := statsWindow{label: fmt.Sprintf("%d:%s", window.Index, window.Name)}
-			for _, pane := range window.Panes {
-				grouped.panes = append(grouped.panes, statsPane{pane: pane, process: processes[pane.ID]})
+	if m.tmux.Session != nil {
+		var sessions []statsSession
+		for _, session := range m.tmux.Sessions() {
+			grouped := statsSession{label: sessionName(session)}
+			for _, window := range session.Windows {
+				entry := statsWindow{label: fmt.Sprintf("%d:%s", window.Index, window.Name)}
+				for _, pane := range window.Panes {
+					if session.IsTmux() || pane.PID > 0 {
+						entry.panes = append(entry.panes, statsPane{pane: pane, process: processes[pane.ID]})
+					}
+				}
+				if session.IsTmux() || len(entry.panes) > 0 {
+					grouped.windows = append(grouped.windows, entry)
+				}
 			}
-			windows = append(windows, grouped)
+			if len(grouped.windows) > 0 {
+				sessions = append(sessions, grouped)
+			}
 		}
-		return session.Name, windows
+		return sessions
 	}
 	var windows []statsWindow
 	index := make(map[string]int)
@@ -145,40 +162,47 @@ func (m Model) statsWindows() (string, []statsWindow) {
 		pane := domain.TmuxPane{ID: process.PaneID, PID: process.RootPID, CurrentCommand: process.Command, Dead: process.Dead}
 		windows[position].panes = append(windows[position].panes, statsPane{pane: pane, process: process})
 	}
-	return "", windows
+	if len(windows) == 0 {
+		return nil
+	}
+	return []statsSession{{label: "processes", windows: windows}}
 }
 
-// processTreeLines renders the session, its windows, their panes, and the
+// processTreeLines renders each session, its windows, their panes, and the
 // Windows processes started from each pane, with CPU, memory, and uptime
 // aligned in columns. Session, window, and pane rows show the totals below
 // them. Every Windows process is shown when the tree fits in height rows;
 // otherwise the largest Windows trees are collapsed first.
 func (m Model) processTreeLines(width, height int) []string {
 	columns := statsColumnsFor(width)
-	sessionName, windows := m.statsWindows()
-	if len(windows) == 0 {
-		return []string{"No tmux-owned processes"}
+	sessions := m.statsSessions()
+	if len(sessions) == 0 {
+		return []string{"No session processes"}
 	}
-	limit := windowsRowLimit(windows, height)
+	limit := windowsRowLimit(sessions, height)
 
-	var session statsTotal
-	for _, window := range windows {
-		for _, pane := range window.panes {
-			session.add(pane.process)
-		}
-	}
 	header := statsTreeRow{label: "", cpu: "CPU", memory: "MEM", uptime: "UP", dim: true}
 	if !m.stats.CapturedAt.IsZero() {
 		header.label = "sample " + m.stats.CapturedAt.Format("3:04PM")
 	}
-	rootLabel := sessionName
-	if rootLabel == "" {
-		rootLabel = "processes"
+	lines := []string{columns.render(header, width)}
+	for _, session := range sessions {
+		lines = append(lines, session.lines(columns, width, limit)...)
 	}
-	lines := []string{columns.render(header, width), columns.render(session.row(rootLabel), width)}
+	return lines
+}
 
-	for windowIndex, window := range windows {
-		windowBranch, windowTrunk := treeBranch(windowIndex == len(windows)-1)
+func (s statsSession) lines(columns statsColumns, width, limit int) []string {
+	var session statsTotal
+	for _, window := range s.windows {
+		for _, pane := range window.panes {
+			session.add(pane.process)
+		}
+	}
+	lines := []string{columns.render(session.row(s.label), width)}
+
+	for windowIndex, window := range s.windows {
+		windowBranch, windowTrunk := treeBranch(windowIndex == len(s.windows)-1)
 		var total statsTotal
 		for _, pane := range window.panes {
 			total.add(pane.process)
@@ -200,8 +224,12 @@ func (m Model) processTreeLines(width, height int) []string {
 // while the tree fits in height rows, never fewer than minWindowsRowsPerPane.
 // A pane whose tree is cut also gets a "more" row. Height zero means
 // unlimited.
-func windowsRowLimit(windows []statsWindow, height int) int {
-	fixed, largest := 2, 0
+func windowsRowLimit(sessions []statsSession, height int) int {
+	fixed, largest := 1+len(sessions), 0
+	var windows []statsWindow
+	for _, session := range sessions {
+		windows = append(windows, session.windows...)
+	}
 	var sizes []int
 	for _, window := range windows {
 		fixed += 1 + len(window.panes)
@@ -243,7 +271,7 @@ func paneRow(prefix string, pane statsPane) statsTreeRow {
 			command = candidate
 		}
 	}
-	label := fmt.Sprintf("%s%s %s %d", prefix, pane.pane.ID, command, pane.pane.PID)
+	label := fmt.Sprintf("%s%s %s %d", prefix, shortPaneID(pane.pane.ID), command, pane.pane.PID)
 	if pane.pane.Dead || process.Dead {
 		return statsTreeRow{label: label + " [dead]", cpu: "-", memory: "-", uptime: "-", dim: true}
 	}

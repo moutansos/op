@@ -21,11 +21,13 @@ import (
 	"github.com/moutansos/op/internal/harness"
 	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/notify"
+	"github.com/moutansos/op/internal/rex"
 	"github.com/moutansos/op/internal/serveproc"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/state"
 	"github.com/moutansos/op/internal/tmux"
 	"github.com/moutansos/op/internal/tui"
+	"github.com/moutansos/op/internal/workspace"
 )
 
 // chooseAnotherProjectID is a selector-only action. It is not a project action ID:
@@ -72,6 +74,8 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 		return r.runService(ctx, args[1:])
 	case "notify":
 		return r.runNotify(ctx, args[1:])
+	case "rex":
+		return r.runRex(ctx, args[1:])
 	case "projects":
 		return r.runProjects(ctx, args[1:])
 	case "open":
@@ -88,18 +92,22 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 }
 
 func (r *runner) runDefault(ctx context.Context) error {
-	// Herdr sets HERDR_WORKSPACE_ID in every pane, and there is no tmux there.
-	inWorkspace := r.options.LookupEnv("TMUX") != "" || r.options.LookupEnv("HERDR_WORKSPACE_ID") != ""
+	multiplexer := r.multiplexer()
 	dependencies := []string{"git"}
-	if !inWorkspace || r.options.LookupEnv("TMUX") != "" {
+	if multiplexer == "" || multiplexer == domain.ProjectOpenModeTmux {
 		dependencies = append(dependencies, "tmux")
 	}
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
 		return err
 	}
-	if inWorkspace && !r.globals.noTarget {
-		if handled, err := r.currentProjectMenu(ctx, service, currentProjectActions); handled || err != nil {
+	if multiplexer != "" && !r.globals.noTarget {
+		menu := currentProjectActions
+		if multiplexer == domain.ProjectOpenModeRex {
+			// Rex has no op key binding for switching projects, so this menu does it.
+			menu = currentProjectPicker
+		}
+		if handled, err := r.currentProjectMenu(ctx, service, menu); handled || err != nil {
 			return err
 		}
 	}
@@ -138,21 +146,24 @@ func (r *runner) chooseProjectToOpen(ctx context.Context, service Service, openD
 	if selection.ShowActions {
 		return r.runProjectMenu(ctx, service, selection.Project, defaultOpenerFirst)
 	}
-	return r.openInSession(ctx, service, selection.Project, r.config.Tmux.DefaultProfile)
+	return r.openInSession(ctx, service, selection.Project, r.defaultProfile())
 }
 
 func (r *runner) openInSession(ctx context.Context, service Service, project domain.Project, profile string) error {
-	result, err := service.OpenProject(ctx, domain.OpenProjectRequest{ProjectID: project.ID, Profile: profile, DeferSelection: true})
+	// AttachOrSwitchTo selects a tmux window below. Other multiplexers show the
+	// project themselves, so opening it has to select it.
+	deferSelection := r.profileMode(profile).WorkspaceLabel() == ""
+	result, err := service.OpenProject(ctx, domain.OpenProjectRequest{ProjectID: project.ID, Profile: profile, DeferSelection: deferSelection})
 	if err != nil {
 		return err
 	}
 	r.writeOpenWarnings(result)
-	switch result.Mode {
-	case domain.ProjectOpenModeGUI:
+	if result.Mode == domain.ProjectOpenModeGUI {
 		fmt.Fprintf(r.options.Stdout, "Opened %s with %s.\n", result.Project.Name, result.Profile)
 		return nil
-	case domain.ProjectOpenModeHerdr:
-		fmt.Fprintf(r.options.Stdout, "Opened %s in Herdr workspace %s.\n", result.Project.Name, result.Window.Name)
+	}
+	if place := result.Mode.WorkspaceLabel(); place != "" {
+		fmt.Fprintf(r.options.Stdout, "Opened %s in %s %s.\n", result.Project.Name, place, result.Window.Name)
 		return nil
 	}
 	return service.AttachOrSwitchTo(ctx, result.Window.ID)
@@ -166,8 +177,9 @@ func (r *runner) writeOpenWarnings(result domain.OpenProjectResult) {
 
 func (r *runner) sessionOpenerActions() []tui.Action {
 	ordered := make([]config.ProjectOpener, 0, len(r.config.ProjectOpeners))
+	defaultProfile := r.defaultProfile()
 	for _, opener := range r.config.ProjectOpeners {
-		if opener.ID == r.config.Tmux.DefaultProfile {
+		if opener.ID == defaultProfile {
 			ordered = append([]config.ProjectOpener{opener}, ordered...)
 		} else {
 			ordered = append(ordered, opener)
@@ -181,6 +193,8 @@ func (r *runner) sessionOpenerActions() []tui.Action {
 			description = "opens as a separate application"
 		case domain.ProjectOpenModeHerdr:
 			description = "opens in the Herdr session"
+		case domain.ProjectOpenModeRex:
+			description = fmt.Sprintf("opens as a tab in Rex session %q", r.config.Tmux.Session)
 		}
 		actions = append(actions, tui.Action{
 			Name: opener.Name, ID: openInSessionIDPrefix + opener.ID, Description: description,
@@ -212,7 +226,8 @@ func (r *runner) chooseAnotherProject(ctx context.Context, service Service) erro
 
 func (r *runner) runProjectMenu(ctx context.Context, service Service, project domain.Project, menu projectMenuMode) error {
 	// Inside Herdr the workspace is the project, so a shell in this terminal and
-	// openers that cross into tmux or another application are not offered.
+	// openers that cross into tmux or another application are not offered. A Rex
+	// session is an ordinary terminal, so it keeps the full menu.
 	inHerdr := r.options.LookupEnv("HERDR_WORKSPACE_ID") != ""
 	actions := []tui.Action{{Name: "nvim", ID: actionpolicy.NvimID}}
 	if !inHerdr {
@@ -293,14 +308,15 @@ func (r *runner) runDashboard(ctx context.Context, args []string) error {
 		return usageError("dashboard accepts no arguments")
 	}
 	dependencies := []string{"git"}
-	if r.profileMode("") != domain.ProjectOpenModeHerdr {
+	usesTmux := r.profileMode("").WorkspaceLabel() == ""
+	if usesTmux {
 		dependencies = append(dependencies, "tmux")
 	}
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
 		return err
 	}
-	if r.profileMode("") != domain.ProjectOpenModeHerdr {
+	if usesTmux {
 		if _, err := service.EnsureMainSession(ctx); err != nil {
 			return err
 		}
@@ -326,7 +342,11 @@ func (r *runner) runAgents(ctx context.Context, args []string) error {
 	if len(positionals) != 0 {
 		return usageError("agents accepts no arguments")
 	}
-	service, err := r.getService(ctx, "tmux")
+	var dependencies []string
+	if r.profileMode("").WorkspaceLabel() == "" {
+		dependencies = append(dependencies, "tmux")
+	}
+	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
 		return err
 	}
@@ -376,7 +396,8 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 // in $HOME when it cannot enter the pane path, and $HOME may itself be a
 // repository, so the pane path wins over the working directory when it is a
 // repository. The project window's checkout is next. An agent session can be
-// showing that checkout while its process is not inside a repository.
+// showing that checkout while its process is not inside a repository. Rex starts
+// the popup in the pane path itself, so there only the project is looked up.
 func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 	cwd, err := r.options.Getwd()
 	if err != nil {
@@ -385,6 +406,13 @@ func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 	pane := strings.TrimSpace(r.options.LookupEnv(tmux.PanePathEnv))
 	project := strings.TrimSpace(r.options.LookupEnv(tmux.ProjectPathEnv))
 	if pane == "" && project == "" {
+		if r.multiplexer() == domain.ProjectOpenModeRex && !r.insideGitRepository(ctx, cwd) {
+			if service, err := r.getService(ctx); err == nil {
+				if current, found, err := service.ResolveCurrentProject(ctx); err == nil && found {
+					return current.Path, nil
+				}
+			}
+		}
 		return cwd, nil
 	}
 	session := r.openCodeSessionDirectory(ctx, pane)
@@ -434,7 +462,7 @@ func (r *runner) runDashboardUI(ctx context.Context, service Service, tracker *s
 		openers = append(openers, tui.ProjectOpener{ID: opener.ID, Name: opener.Name, Mode: opener.Mode})
 	}
 	options := tui.Options{
-		DefaultProfile:         r.config.Tmux.DefaultProfile,
+		DefaultProfile:         r.defaultProfile(),
 		ProjectOpeners:         openers,
 		ProjectRefreshInterval: r.config.Stats.TmuxRefreshInterval.Duration,
 		TmuxRefreshInterval:    r.config.Stats.TmuxRefreshInterval.Duration,
@@ -791,6 +819,57 @@ func notifyInstallNextSteps(kind notify.InstallKind, listen string) string {
 	}
 }
 
+func (r *runner) runRex(ctx context.Context, args []string) error {
+	usage := func() {
+		fmt.Fprintln(r.options.Stdout, `Usage: op rex install-keys [--target DIR] [--op PATH] [--force]
+
+Binds ctrl+b P (project menu) and ctrl+b R (pull requests) in Rex. The bindings
+are written to op.lua beside Rex's init.lua, which is changed to load them.`)
+	}
+	if len(args) == 0 {
+		return usageError("rex requires a subcommand; run 'op rex --help' for usage")
+	}
+	if args[0] == "--help" || args[0] == "-h" {
+		usage()
+		return errHelp
+	}
+	if args[0] != "install-keys" {
+		return usageError("unknown rex subcommand %q", args[0])
+	}
+	var options rex.KeysOptions
+	positionals, err := parseFlags("rex install-keys", args[1:], map[string]optionKind{"--target": valueOption, "--op": valueOption, "--force": boolOption}, usage, func(set *flag.FlagSet) {
+		set.StringVar(&options.Directory, "target", "", "Rex configuration directory")
+		set.StringVar(&options.Op, "op", "", "op executable the keys run")
+		set.BoolVar(&options.Force, "force", false, "replace an op.lua that op did not write")
+	})
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 0 {
+		return usageError("rex install-keys accepts no arguments")
+	}
+	if options.Directory, err = workspace.LocalPath(ctx, options.Directory); err != nil {
+		return err
+	}
+	result, err := rex.InstallKeys(ctx, rex.Client{}, options)
+	if result.KeysPath == "" {
+		return err
+	}
+	fmt.Fprintf(r.options.Stdout, "Installed Rex key bindings at %s\n", result.KeysPath)
+	if result.Linked {
+		fmt.Fprintf(r.options.Stdout, "Added require(\"op\") to %s\n", result.ConfigPath)
+	}
+	if err != nil {
+		return err
+	}
+	if result.Reloaded {
+		fmt.Fprintln(r.options.Stdout, "Reloaded Rex. Press ctrl+b P for the project menu or ctrl+b R for pull requests.")
+	} else {
+		fmt.Fprintln(r.options.Stdout, "Rex loads them when it starts, or when you run rex config reload.")
+	}
+	return nil
+}
+
 func (r *runner) apiToken() (string, error) {
 	if token := strings.TrimSpace(r.options.LookupEnv("OP_API_TOKEN")); token != "" {
 		return token, nil
@@ -809,11 +888,12 @@ func (r *runner) apiToken() (string, error) {
 }
 
 func (r *runner) runProjects(ctx context.Context, args []string) error {
-	var jsonOutput, interactive bool
-	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op projects [--json | --select]") }
-	positionals, err := parseFlags("projects", args, map[string]optionKind{"--json": boolOption, "--select": boolOption}, usage, func(set *flag.FlagSet) {
+	var jsonOutput, interactive, popup bool
+	usage := func() { fmt.Fprintln(r.options.Stdout, "Usage: op projects [--json | --select [--popup]]") }
+	positionals, err := parseFlags("projects", args, map[string]optionKind{"--json": boolOption, "--select": boolOption, "--popup": boolOption}, usage, func(set *flag.FlagSet) {
 		set.BoolVar(&jsonOutput, "json", false, "write projects as JSON")
 		set.BoolVar(&interactive, "select", false, "open a project interactively")
+		set.BoolVar(&popup, "popup", false, "start at the menu of the project the popup is over")
 	})
 	if err != nil {
 		return err
@@ -824,14 +904,18 @@ func (r *runner) runProjects(ctx context.Context, args []string) error {
 	if interactive && jsonOutput {
 		return usageError("projects --select and --json cannot be combined")
 	}
+	if popup && !interactive {
+		return usageError("projects --popup requires --select")
+	}
 	service, err := r.getService(ctx, "git")
 	if err != nil {
 		return err
 	}
 	if interactive {
-		// Prefix+P passes the focused pane and client through the popup. A
+		// Prefix+P passes the focused pane and client through the popup in tmux,
+		// and --popup in Rex, where the popup belongs to the tab it is over. A
 		// direct `op projects --select` still requests the catalog explicitly.
-		if !r.globals.noTarget && r.options.LookupEnv(tmux.PopupClientPIDEnv) != "" {
+		if !r.globals.noTarget && (popup || r.options.LookupEnv(tmux.PopupClientPIDEnv) != "") {
 			if handled, err := r.currentProjectMenu(ctx, service, currentProjectPicker); handled || err != nil {
 				return err
 			}
@@ -872,6 +956,9 @@ func (r *runner) runOpen(ctx context.Context, args []string) error {
 	if len(positionals) != 1 {
 		return usageError("open requires exactly one project ID or exact name")
 	}
+	if profile == "" {
+		profile = r.defaultProfile()
+	}
 	dependencies := append([]string{"git"}, r.profileDependencies(profile)...)
 	service, err := r.getService(ctx, dependencies...)
 	if err != nil {
@@ -886,16 +973,16 @@ func (r *runner) runOpen(ctx context.Context, args []string) error {
 		return err
 	}
 	r.writeOpenWarnings(result)
-	switch result.Mode {
-	case domain.ProjectOpenModeGUI:
+	if result.Mode == domain.ProjectOpenModeGUI {
 		fmt.Fprintf(r.options.Stdout, "Opened %s with %s\n", result.Project.Name, result.Profile)
 		return nil
-	case domain.ProjectOpenModeHerdr:
+	}
+	if place := result.Mode.WorkspaceLabel(); place != "" {
 		verb := "Opened"
 		if result.Reused {
 			verb = "Selected"
 		}
-		fmt.Fprintf(r.options.Stdout, "%s %s in Herdr workspace %s\n", verb, result.Project.Name, result.Window.Name)
+		fmt.Fprintf(r.options.Stdout, "%s %s in %s %s\n", verb, result.Project.Name, place, result.Window.Name)
 		return nil
 	}
 	fmt.Fprintf(r.options.Stdout, "Opened %s in window %s", result.Project.Name, result.Window.Name)
@@ -928,6 +1015,9 @@ func (r *runner) runClone(ctx context.Context, args []string) error {
 	}
 	dependencies := []string{"git"}
 	if open {
+		if profile == "" {
+			profile = r.defaultProfile()
+		}
 		dependencies = append(dependencies, r.profileDependencies(profile)...)
 	}
 	service, err := r.getService(ctx, dependencies...)
@@ -961,6 +1051,9 @@ func (r *runner) runNew(ctx context.Context, args []string) error {
 	}
 	dependencies := []string{"git"}
 	if open {
+		if profile == "" {
+			profile = r.defaultProfile()
+		}
 		dependencies = append(dependencies, r.profileDependencies(profile)...)
 	}
 	service, err := r.getService(ctx, dependencies...)
@@ -997,6 +1090,9 @@ func (r *runner) runWorktree(ctx context.Context, args []string) error {
 	}
 	dependencies := []string{"git"}
 	if open {
+		if profile == "" {
+			profile = r.defaultProfile()
+		}
 		dependencies = append(dependencies, r.profileDependencies(profile)...)
 	}
 	service, err := r.getService(ctx, dependencies...)
@@ -1025,7 +1121,9 @@ func validateProfileOption(profile string, open bool, op string) error {
 }
 
 // profileDependencies lists executables an opener needs beyond git. Herdr is
-// reached through its Windows executable even when op itself runs in WSL.
+// reached through its Windows executable even when op itself runs in WSL. Rex
+// is not listed because its installer leaves it out of PATH, so opening a
+// project looks for it instead.
 func (r *runner) profileDependencies(profile string) []string {
 	switch r.profileMode(profile) {
 	case domain.ProjectOpenModeTmux:
@@ -1037,9 +1135,45 @@ func (r *runner) profileDependencies(profile string) []string {
 	}
 }
 
+// multiplexer returns the one op runs in, or empty in a plain terminal. A tmux
+// started from Herdr or Rex passes their variables on to its panes, so tmux is
+// checked first. Rex's own REX_BLOCK does not reach a WSL shell started by hand,
+// but TERM_PROGRAM does.
+func (r *runner) multiplexer() domain.ProjectOpenMode {
+	switch {
+	case r.options.LookupEnv("TMUX") != "":
+		return domain.ProjectOpenModeTmux
+	case r.options.LookupEnv("HERDR_WORKSPACE_ID") != "":
+		return domain.ProjectOpenModeHerdr
+	case r.options.LookupEnv("REX_BLOCK") != "" || r.options.LookupEnv("TERM_PROGRAM") == "rex":
+		return domain.ProjectOpenModeRex
+	default:
+		return ""
+	}
+}
+
+// defaultProfile returns the opener to use when none is chosen. It follows the
+// multiplexer op runs in: the configured default applies when it opens there, and
+// the first opener that does applies otherwise. A GUI default belongs to no
+// multiplexer, so it always applies.
+func (r *runner) defaultProfile() string {
+	configured := r.config.Tmux.DefaultProfile
+	multiplexer := r.multiplexer()
+	mode := r.profileMode(configured)
+	if multiplexer == "" || mode == multiplexer || mode == domain.ProjectOpenModeGUI {
+		return configured
+	}
+	for _, opener := range r.config.ProjectOpeners {
+		if opener.Mode == multiplexer {
+			return opener.ID
+		}
+	}
+	return configured
+}
+
 func (r *runner) profileMode(profile string) domain.ProjectOpenMode {
 	if profile == "" {
-		profile = r.config.Tmux.DefaultProfile
+		profile = r.defaultProfile()
 	}
 	for _, opener := range r.config.ProjectOpeners {
 		if opener.ID == profile {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moutansos/op/internal/agents"
 	"github.com/moutansos/op/internal/domain"
 )
 
@@ -608,5 +609,34 @@ func assertSingleProcess(t *testing.T, snapshot domain.StatsSnapshot, want domai
 	}
 	if !reflect.DeepEqual(snapshot.Processes[0], want) {
 		t.Fatalf("Processes[0] = %#v, want %#v", snapshot.Processes[0], want)
+	}
+}
+
+func TestCollectorMeasuresOtherMultiplexersOnlyWithAProcess(t *testing.T) {
+	started := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{times: []time.Time{started.Add(10 * time.Second)}}
+	collector := newCollector(fakeHostMetrics{}, fakeProcessFactory{processes: map[int32]*fakeProcessMetrics{
+		100: fakeProcess(100, started, 10, 1), 200: fakeProcess(200, started, 20, 1),
+	}}, clock.Now, 20)
+	detector, err := agents.New(agents.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector.detector, collector.capturer = detector, staticCapture("esc to interrupt")
+	snapshot := tmuxSnapshot(domain.TmuxPane{ID: "%1", PID: 100, CurrentCommand: "claude"})
+	snapshot.Workspaces = []domain.TmuxSession{{Mode: domain.ProjectOpenModeRex, Windows: []domain.TmuxWindow{{Name: "demo", Panes: []domain.TmuxPane{
+		{ID: "local", PID: 200, CurrentCommand: "claude"},
+		{ID: "unmeasured", CurrentCommand: "claude"},
+	}}}}}
+
+	stats, err := collector.Collect(context.Background(), snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Processes) != 2 || stats.Processes[0].PaneID != "%1" || stats.Processes[1].PaneID != "local" || stats.Processes[1].ResidentBytes != 20 {
+		t.Fatalf("processes = %+v", stats.Processes)
+	}
+	if len(stats.Agents) != 1 || stats.Agents[0].PaneID != "%1" {
+		t.Fatalf("agents = %+v, want only the tmux pane", stats.Agents)
 	}
 }

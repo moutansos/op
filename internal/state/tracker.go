@@ -189,11 +189,13 @@ func (t *Tracker) sample(ctx context.Context) {
 	}
 	update(&t.snapshot.Projects, ps, pe, now)
 	ws := []Window{}
-	if tmux.Session != nil {
-		s := tmux.Session
+	for _, s := range tmux.Sessions() {
 		for _, w := range s.Windows {
 			window := Window{ID: t.id("window", s.ID, w.ID), NativeID: w.ID, SessionID: t.id("tmux-session", s.ID), NativeSessionID: s.ID, SessionName: s.Name, SessionAttached: s.Attached, Name: w.Name, Index: w.Index, Active: w.Active, ProjectID: t.projectByNative(w.ProjectID), Profile: w.Profile, Panes: []Pane{}}
-			window.Mode = domain.ProjectOpenModeTmux
+			window.Mode = s.Mode
+			if window.Mode == "" {
+				window.Mode = domain.ProjectOpenModeTmux
+			}
 			for _, p := range w.Panes {
 				dir := canonical(p.CurrentPath)
 				project := t.projectByDirectory(dir)

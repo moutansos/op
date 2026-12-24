@@ -231,3 +231,30 @@ func TestPaneBadgeSurvivesNarrowWidth(t *testing.T) {
 		t.Fatalf("badge was truncated away at narrow width:\n%s", model.renderTmux(34, 0))
 	}
 }
+
+func rexSession() domain.TmuxSession {
+	return domain.TmuxSession{ID: "session:1", Name: "code", Mode: domain.ProjectOpenModeRex, Attached: true, Windows: []domain.TmuxWindow{{
+		ID: "window:1", Index: 1, Name: "memex", Active: true,
+		Panes: []domain.TmuxPane{{ID: "block:00000000-0000-7000-8000-0000abcd1234", CurrentCommand: "wsl.exe"}},
+	}}}
+}
+
+func TestRenderTmuxListsEveryMultiplexer(t *testing.T) {
+	pane := rexSession().Windows[0].Panes[0].ID
+	model := treeModel([]domain.PaneAgentState{{PaneID: pane, WindowName: "memex", AgentName: "claude", Activity: domain.AgentActivityWorking}}, nil)
+	model.tmux.Workspaces = []domain.TmuxSession{rexSession()}
+	output := model.renderTmux(80, 0)
+	for _, want := range []string{"code  attached  2 windows", "Rex code  attached  1 tabs", "1:memex", "abcd1234  wsl.exe  "} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("tree output missing %q:\n%s", want, output)
+		}
+	}
+	model.tmuxCursorPaneID = "%6"
+	model.moveTmuxCursor(1)
+	if model.tmuxCursorPaneID != pane {
+		t.Fatalf("cursor after the last tmux pane = %q, want the Rex terminal", model.tmuxCursorPaneID)
+	}
+	if tree := strings.Join(model.processTreeLines(80, 0), "\n"); strings.Contains(tree, "memex") {
+		t.Fatalf("process tree lists a terminal without processes:\n%s", tree)
+	}
+}

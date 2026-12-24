@@ -23,6 +23,7 @@ import (
 	"github.com/moutansos/op/internal/domain"
 	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/notify"
+	"github.com/moutansos/op/internal/rex"
 	"github.com/moutansos/op/internal/state"
 )
 
@@ -553,11 +554,11 @@ func pathProjectID(w http.ResponseWriter, r *http.Request) (string, bool) {
 
 func pathPaneID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	if herdr.IsPaneID(id) {
+	if herdr.IsPaneID(id) || rex.IsPaneID(id) {
 		return id, true
 	}
 	if len(id) < 2 || id[0] != '%' || strings.IndexFunc(id, unicode.IsControl) >= 0 {
-		writeError(w, domain.FieldError(domain.ErrorCodeInvalidArgument, "server.request", "paneId", "must be a canonical tmux or Herdr pane ID"))
+		writeError(w, domain.FieldError(domain.ErrorCodeInvalidArgument, "server.request", "paneId", "must be a canonical tmux, Herdr, or Rex pane ID"))
 		return "", false
 	}
 	return id, true

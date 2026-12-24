@@ -92,6 +92,7 @@ The proxy also forwards these Windows environment variables:
 | `OP_API_TOKEN` | Passed into WSL by augmenting `WSLENV`. |
 | `OP_REMOTE_URL` | Passed into WSL by augmenting `WSLENV`. |
 | `TMUX`, `TMUX_PANE` | Passed into WSL by augmenting `WSLENV` so `op.exe` inside a tmux pane targets that pane. |
+| `HERDR_WORKSPACE_ID`, `HERDR_PANE_ID`, `REX_BLOCK` | Passed into WSL the same way so `op.exe` inside Herdr or Rex knows which workspace or tab it runs in. |
 
 PowerShell example that overrides the file for one session:
 

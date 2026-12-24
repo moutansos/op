@@ -1087,7 +1087,7 @@ func TestLocalCommandDispatchAndFlags(t *testing.T) {
 			name: "worktree",
 			args: []string{"worktree", "project-id", "feature/cli", "--directory", "alpha-cli", "--open"},
 			assert: func(t *testing.T, runtime *testRuntime) {
-				want := domain.CreateWorktreeRequest{ProjectID: "project-id", Branch: "feature/cli", Directory: "alpha-cli", OpenOnFinish: true}
+				want := domain.CreateWorktreeRequest{ProjectID: "project-id", Branch: "feature/cli", Directory: "alpha-cli", OpenOnFinish: true, Profile: "nvim"}
 				if runtime.service.worktreeRequest != want {
 					t.Fatalf("worktree request = %+v", runtime.service.worktreeRequest)
 				}
@@ -1163,7 +1163,7 @@ func TestGUIProjectOpenerDoesNotRequireTmux(t *testing.T) {
 	if code := Run(context.Background(), []string{"open", "project"}, runtime.options()); code != 0 {
 		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
 	}
-	if runtime.service.openRequest.Profile != "" {
+	if runtime.service.openRequest.Profile != "vscode" {
 		t.Fatalf("open request = %+v", runtime.service.openRequest)
 	}
 }
@@ -1405,5 +1405,128 @@ func TestNotifyInstallClaudeWritesPlugin(t *testing.T) {
 	}
 	if !strings.Contains(runtime.stdout.String(), "Installed claude plugin") {
 		t.Fatalf("stdout = %q", runtime.stdout.String())
+	}
+}
+
+func TestDefaultOpenerFollowsTheMultiplexer(t *testing.T) {
+	tmux := config.ProjectOpener{ID: "nvim", Name: "Neovim in tmux", Mode: domain.ProjectOpenModeTmux, Command: "nvim ."}
+	gui := config.ProjectOpener{ID: "vscode", Name: "VS Code", Mode: domain.ProjectOpenModeGUI, Command: "code {{path}}"}
+	rex := config.ProjectOpener{ID: "rex", Name: "Neovim in Rex", Mode: domain.ProjectOpenModeRex, Command: "nvim ."}
+	rexAgent := config.ProjectOpener{ID: "rex-agent", Name: "opencode in Rex", Mode: domain.ProjectOpenModeRex, Command: "opencode"}
+	herdr := config.ProjectOpener{ID: "herdr", Name: "Neovim in Herdr", Mode: domain.ProjectOpenModeHerdr, Command: "nvim ."}
+	all := []config.ProjectOpener{tmux, gui, rex, rexAgent, herdr}
+	for name, test := range map[string]struct {
+		environment map[string]string
+		openers     []config.ProjectOpener
+		configured  string
+		want        string
+	}{
+		"plain terminal":           {openers: all, configured: "nvim", want: "nvim"},
+		"rex":                      {environment: map[string]string{"REX_BLOCK": "block:1"}, openers: all, configured: "nvim", want: "rex"},
+		"wsl shell in rex":         {environment: map[string]string{"TERM_PROGRAM": "rex"}, openers: all, configured: "nvim", want: "rex"},
+		"rex with its own default": {environment: map[string]string{"REX_BLOCK": "block:1"}, openers: all, configured: "rex-agent", want: "rex-agent"},
+		"rex without a rex opener": {environment: map[string]string{"REX_BLOCK": "block:1"}, openers: []config.ProjectOpener{tmux, gui}, configured: "nvim", want: "nvim"},
+		"rex with a gui default":   {environment: map[string]string{"REX_BLOCK": "block:1"}, openers: all, configured: "vscode", want: "vscode"},
+		"tmux with a rex default":  {environment: map[string]string{"TMUX": "inside"}, openers: all, configured: "rex", want: "nvim"},
+		"tmux started from rex":    {environment: map[string]string{"TMUX": "inside", "REX_BLOCK": "block:1"}, openers: all, configured: "nvim", want: "nvim"},
+		"herdr":                    {environment: map[string]string{"HERDR_WORKSPACE_ID": "w1"}, openers: all, configured: "nvim", want: "herdr"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime := newTestRuntime()
+			runtime.projectOpeners, runtime.defaultProfile = test.openers, test.configured
+			for key, value := range test.environment {
+				runtime.lookup[key] = value
+			}
+			runtime.service.projects = []domain.Project{{ID: "project", Name: "project"}}
+			if code := Run(context.Background(), []string{"open", "project"}, runtime.options()); code != 0 {
+				t.Fatalf("open exit = %d, stderr = %s", code, runtime.stderr.String())
+			}
+			if got := runtime.service.openRequest.Profile; got != test.want {
+				t.Fatalf("open used %q, want %q", got, test.want)
+			}
+			if code := Run(context.Background(), []string{"dashboard"}, runtime.options()); code != 0 {
+				t.Fatalf("dashboard exit = %d, stderr = %s", code, runtime.stderr.String())
+			}
+			if got := runtime.tuiOptions.DefaultProfile; got != test.want {
+				t.Fatalf("dashboard uses %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestRexPopupStartsAtTheTabsProject(t *testing.T) {
+	for _, found := range []bool{true, false} {
+		runtime := newTestRuntime()
+		runtime.lookup["REX_BLOCK"] = "block:1"
+		runtime.service.current, runtime.service.currentFound = domain.Project{ID: "p1", Name: "alpha", Path: "/repos/alpha"}, found
+		runtime.service.projects = []domain.Project{{ID: "p2", Name: "beta"}}
+		runtime.selectedProject, runtime.selectedAction = "p2", ""
+		if code := Run(context.Background(), []string{"projects", "--select", "--popup"}, runtime.options()); code != 0 {
+			t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+		}
+		if found && (runtime.selectorTitle != "actions for alpha" || runtime.projectSelectorCalls != 0) {
+			t.Fatalf("menu = %q, picker calls = %d", runtime.selectorTitle, runtime.projectSelectorCalls)
+		}
+		if !found && (runtime.projectSelectorCalls != 1 || runtime.service.openRequest.ProjectID != "p2") {
+			t.Fatalf("picker calls = %d, open = %+v", runtime.projectSelectorCalls, runtime.service.openRequest)
+		}
+	}
+	runtime := newTestRuntime()
+	if code := Run(context.Background(), []string{"projects", "--popup"}, runtime.options()); code != 2 {
+		t.Fatalf("--popup without --select exit = %d", code)
+	}
+}
+
+func TestPullRequestsInRexFallBackToTheTabsProject(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		repository, tab bool
+		want            string
+	}{
+		{name: "working directory is a repository", repository: true, tab: true, want: "/repos/alpha/src"},
+		{name: "project tab", tab: true, want: "/repos/beta"},
+		{name: "other tab", want: "/repos/alpha/src"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := newTestRuntime()
+			runtime.lookup["REX_BLOCK"] = "block:1"
+			runtime.service.current, runtime.service.currentFound = domain.Project{ID: "p2", Name: "beta", Path: "/repos/beta"}, test.tab
+			options := runtime.options()
+			options.RunCommand = func(_ context.Context, _ string, _ []string, stdout, _ io.Writer) error {
+				if !test.repository {
+					return errors.New("not a git repository")
+				}
+				fmt.Fprintln(stdout, "true")
+				return nil
+			}
+			if code := Run(context.Background(), []string{"pr"}, options); code != 0 {
+				t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+			}
+			if runtime.prDirectory != test.want {
+				t.Fatalf("directory = %q, want %q", runtime.prDirectory, test.want)
+			}
+		})
+	}
+}
+
+func TestRexTerminalMenuSwitchesProjects(t *testing.T) {
+	runtime := newTestRuntime()
+	runtime.projectOpeners = []config.ProjectOpener{{ID: "nvim", Name: "Neovim in Rex", Mode: domain.ProjectOpenModeRex, Command: "nvim ."}}
+	runtime.lookup["REX_BLOCK"] = "block:1"
+	current, other := domain.Project{ID: "p1", Name: "alpha", Path: "/repos/alpha"}, domain.Project{ID: "p2", Name: "beta", Path: "/repos/beta"}
+	runtime.service.current, runtime.service.currentFound = current, true
+	runtime.service.projects = []domain.Project{current, other}
+	runtime.selectedProject = other.ID
+	runtime.actionSelections = []string{"choose-another-project"}
+	runtime.service.openResult = domain.OpenProjectResult{Project: other, Mode: domain.ProjectOpenModeRex, Window: domain.TmuxWindow{ID: "session:2", Name: "beta"}}
+
+	if code := Run(context.Background(), nil, runtime.options()); code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, runtime.stderr.String())
+	}
+	if request := runtime.service.openRequest; request.ProjectID != other.ID || request.DeferSelection {
+		t.Fatalf("open request = %+v", request)
+	}
+	if runtime.service.attachCalls != 0 || !strings.Contains(runtime.stdout.String(), "Opened beta in Rex tab beta.") {
+		t.Fatalf("attach calls = %d, stdout = %s", runtime.service.attachCalls, runtime.stdout.String())
 	}
 }

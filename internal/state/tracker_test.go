@@ -377,3 +377,15 @@ func TestNativeResolutionPreservesCorrelationAndClearsAttention(t *testing.T) {
 		t.Fatal("identical local session IDs collided across instances")
 	}
 }
+
+func TestSampleMarksWindowsWithTheirMultiplexer(t *testing.T) {
+	f := &fakeService{}
+	f.tmux.Session = &domain.TmuxSession{ID: "$1", Windows: []domain.TmuxWindow{{ID: "@1"}}}
+	f.tmux.Workspaces = []domain.TmuxSession{{ID: "rex", Mode: domain.ProjectOpenModeRex, Windows: []domain.TmuxWindow{{ID: "session:1"}}}}
+	x := tracker(t, f, Options{})
+	x.sample(context.Background())
+	windows := x.Snapshot().Tmux.Data
+	if len(windows) != 2 || windows[0].Mode != domain.ProjectOpenModeTmux || windows[1].Mode != domain.ProjectOpenModeRex || windows[1].NativeID != "session:1" {
+		t.Fatalf("windows = %+v", windows)
+	}
+}

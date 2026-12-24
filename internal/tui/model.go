@@ -296,14 +296,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		status := fmt.Sprintf("Opened %s with %s", msg.result.Project.Name, msg.result.Profile)
-		if msg.result.Mode == domain.ProjectOpenModeTmux || msg.result.Mode == domain.ProjectOpenModeHerdr {
+		place := msg.result.Mode.WorkspaceLabel()
+		if msg.result.Mode == domain.ProjectOpenModeTmux {
+			place = "window"
+		}
+		if place != "" {
 			verb := "Opened"
 			if msg.result.Reused {
 				verb = "Selected"
-			}
-			place := "window"
-			if msg.result.Mode == domain.ProjectOpenModeHerdr {
-				place = "Herdr workspace"
 			}
 			status = fmt.Sprintf("%s %s in %s %s", verb, msg.result.Project.Name, place, msg.result.Window.Name)
 		}
@@ -531,7 +531,7 @@ func (m Model) startSelectPane(paneID string) (tea.Model, tea.Cmd) {
 	}
 	m.tmuxCursorPaneID = paneID
 	m.operation = "select-pane"
-	m.setStatus("Selecting pane " + paneID + "...")
+	m.setStatus("Selecting pane " + shortPaneID(paneID) + "...")
 	return m, m.selectPaneCmd(paneID)
 }
 

@@ -56,6 +56,7 @@ type agentEntry struct {
 
 type agentGroup struct {
 	window  domain.TmuxWindow
+	source  string
 	agents  []agentEntry
 	rank    agentRank
 	waiting int
@@ -500,13 +501,23 @@ func (m *agentsModel) syncLines() {
 // project, then the nearest window that actually has an agent. Rank order is
 // only the fallback, so an editor pane does not jump to an unrelated project.
 func (m agentsModel) initialCursor() int {
-	if m.tmux.Session == nil || len(m.lines) == 0 {
+	if len(m.lines) == 0 {
 		return 0
 	}
 	var active *domain.TmuxWindow
-	for i := range m.tmux.Session.Windows {
-		if m.tmux.Session.Windows[i].Active {
-			active = &m.tmux.Session.Windows[i]
+	// siblings are the active window's session, where window indexes compare.
+	siblings := make(map[string]bool)
+	for _, session := range m.tmux.Sessions() {
+		for i := range session.Windows {
+			if session.Windows[i].Active {
+				active = &session.Windows[i]
+				break
+			}
+		}
+		if active != nil {
+			for _, window := range session.Windows {
+				siblings[window.ID] = true
+			}
 			break
 		}
 	}
@@ -535,7 +546,7 @@ func (m agentsModel) initialCursor() int {
 			continue
 		}
 		window, ok := m.windowByID(line.windowID)
-		if !ok {
+		if !ok || !siblings[window.ID] {
 			continue
 		}
 		dist := distance(window.Index, active.Index)
@@ -559,10 +570,7 @@ func (m agentsModel) groupIndex(windowID string) (int, bool) {
 }
 
 func (m agentsModel) windowByID(windowID string) (domain.TmuxWindow, bool) {
-	if m.tmux.Session == nil {
-		return domain.TmuxWindow{}, false
-	}
-	for _, window := range m.tmux.Session.Windows {
+	for _, window := range m.tmux.Windows() {
 		if window.ID == windowID {
 			return window, true
 		}
@@ -662,12 +670,27 @@ func (m *agentsModel) rebuild() {
 }
 
 func (m agentsModel) agentGroups() []agentGroup {
-	if m.tmux.Session == nil {
-		return nil
-	}
 	byPane := m.agentsByPane()
-	groups := make([]agentGroup, 0, len(m.tmux.Session.Windows))
-	for _, window := range m.tmux.Session.Windows {
+	var groups []agentGroup
+	for _, session := range m.tmux.Sessions() {
+		groups = append(groups, sessionAgentGroups(session, byPane)...)
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if groups[i].rank != groups[j].rank {
+			return groups[i].rank < groups[j].rank
+		}
+		left, right := strings.ToLower(groups[i].window.Name), strings.ToLower(groups[j].window.Name)
+		if left != right {
+			return left < right
+		}
+		return groups[i].window.Name < groups[j].window.Name
+	})
+	return groups
+}
+
+func sessionAgentGroups(session domain.TmuxSession, byPane map[string]domain.PaneAgentState) []agentGroup {
+	groups := make([]agentGroup, 0, len(session.Windows))
+	for _, window := range session.Windows {
 		var agents []agentEntry
 		for _, pane := range window.Panes {
 			state, ok := byPane[pane.ID]
@@ -685,7 +708,7 @@ func (m agentsModel) agentGroups() []agentGroup {
 			}
 			return agents[i].pane.Index < agents[j].pane.Index
 		})
-		group := agentGroup{window: window, agents: agents, rank: agents[0].rank}
+		group := agentGroup{window: window, source: sourceName(session.Mode), agents: agents, rank: agents[0].rank}
 		for _, agent := range agents {
 			if !agent.pane.Dead && agent.state.Activity.NeedsAttention() {
 				group.waiting++
@@ -693,16 +716,6 @@ func (m agentsModel) agentGroups() []agentGroup {
 		}
 		groups = append(groups, group)
 	}
-	sort.SliceStable(groups, func(i, j int) bool {
-		if groups[i].rank != groups[j].rank {
-			return groups[i].rank < groups[j].rank
-		}
-		left, right := strings.ToLower(groups[i].window.Name), strings.ToLower(groups[j].window.Name)
-		if left != right {
-			return left < right
-		}
-		return groups[i].window.Name < groups[j].window.Name
-	})
 	return groups
 }
 
@@ -734,6 +747,9 @@ func agentGroupLabel(group agentGroup) string {
 	if len(group.agents) != 1 {
 		agent = fmt.Sprintf("%d agents", len(group.agents))
 	}
+	if group.source != "" {
+		agent += "  " + group.source
+	}
 	return name + "  " + agent
 }
 
@@ -752,7 +768,7 @@ func agentGroupBadge(group agentGroup) string {
 }
 
 func agentPaneBody(agent agentEntry) string {
-	body := agent.pane.ID + "  " + agent.state.AgentName
+	body := shortPaneID(agent.pane.ID) + "  " + agent.state.AgentName
 	if agent.pane.Dead {
 		body += "  [dead]"
 	}

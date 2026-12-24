@@ -22,15 +22,33 @@ const (
 )
 
 // ProjectOpenMode identifies whether a project profile opens in the managed
-// tmux workspace, in the managed Herdr session, or in a separate graphical
-// application.
+// tmux workspace, in Herdr or Rex, or in a separate graphical application.
 type ProjectOpenMode string
 
 const (
 	ProjectOpenModeTmux  ProjectOpenMode = "tmux"
 	ProjectOpenModeHerdr ProjectOpenMode = "herdr"
+	ProjectOpenModeRex   ProjectOpenMode = "rex"
 	ProjectOpenModeGUI   ProjectOpenMode = "gui"
 )
+
+// Valid reports whether m is a mode op supports.
+func (m ProjectOpenMode) Valid() bool {
+	return m == ProjectOpenModeTmux || m == ProjectOpenModeGUI || m.WorkspaceLabel() != ""
+}
+
+// WorkspaceLabel names what a project opens as in a multiplexer that shows it
+// in its own app. It is empty for tmux and GUI modes.
+func (m ProjectOpenMode) WorkspaceLabel() string {
+	switch m {
+	case ProjectOpenModeHerdr:
+		return "Herdr workspace"
+	case ProjectOpenModeRex:
+		return "Rex tab"
+	default:
+		return ""
+	}
+}
 
 // Project is the stable catalog representation shared by every front end.
 type Project struct {
@@ -134,16 +152,43 @@ type EnsureMainSessionResult struct {
 
 // TmuxSnapshot deliberately contains no gotmux types.
 type TmuxSnapshot struct {
-	CapturedAt time.Time    `json:"capturedAt"`
-	Session    *TmuxSession `json:"session,omitempty"`
+	CapturedAt time.Time `json:"capturedAt"`
+	// Session is the managed tmux session. When there is none, it is the first
+	// running multiplexer instead.
+	Session *TmuxSession `json:"session,omitempty"`
+	// Workspaces holds the sessions of the other running multiplexers.
+	Workspaces []TmuxSession `json:"workspaces,omitempty"`
+}
+
+// Sessions returns every session, starting with Session.
+func (s TmuxSnapshot) Sessions() []TmuxSession {
+	sessions := make([]TmuxSession, 0, 1+len(s.Workspaces))
+	if s.Session != nil {
+		sessions = append(sessions, *s.Session)
+	}
+	return append(sessions, s.Workspaces...)
+}
+
+// Windows returns the windows of every session.
+func (s TmuxSnapshot) Windows() []TmuxWindow {
+	var windows []TmuxWindow
+	for _, session := range s.Sessions() {
+		windows = append(windows, session.Windows...)
+	}
+	return windows
 }
 
 type TmuxSession struct {
-	ID       string       `json:"id"`
-	Name     string       `json:"name"`
-	Attached bool         `json:"attached"`
-	Windows  []TmuxWindow `json:"windows"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Mode is the multiplexer the session belongs to. Empty means tmux.
+	Mode     ProjectOpenMode `json:"mode,omitempty"`
+	Attached bool            `json:"attached"`
+	Windows  []TmuxWindow    `json:"windows"`
 }
+
+// IsTmux reports whether the session belongs to tmux.
+func (s TmuxSession) IsTmux() bool { return s.Mode == "" || s.Mode == ProjectOpenModeTmux }
 
 type TmuxWindow struct {
 	ID        string     `json:"id"`

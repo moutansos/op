@@ -24,8 +24,10 @@ import (
 	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/process"
 	"github.com/moutansos/op/internal/project"
+	"github.com/moutansos/op/internal/rex"
 	"github.com/moutansos/op/internal/stats"
 	tmuxmanager "github.com/moutansos/op/internal/tmux"
+	"github.com/moutansos/op/internal/workspace"
 )
 
 const (
@@ -35,6 +37,9 @@ const (
 	// oneShotGitStatusBudget bounds how long a command without a background
 	// refresher waits on git before showing the last cached state.
 	oneShotGitStatusBudget = time.Second
+	// workspaceSnapshotBudget keeps a multiplexer that does not answer from
+	// using up a dashboard refresh.
+	workspaceSnapshotBudget = 2 * time.Second
 )
 
 // Catalog is the project discovery and safe-path boundary used by Service.
@@ -93,6 +98,8 @@ type Dependencies struct {
 	Launcher   Launcher
 	Tmux       TmuxManager
 	Stats      StatsCollector
+	// Workspaces are the multiplexers op drives besides tmux.
+	Workspaces []workspace.Backend
 }
 
 // Options controls application policy rather than package-level mechanics.
@@ -121,6 +128,7 @@ type Service struct {
 	launcher       Launcher
 	tmux           TmuxManager
 	stats          StatsCollector
+	workspaces     []workspace.Backend
 	locks          *keyedLocks
 	tmuxLockKey    string
 	updateRepos    bool
@@ -201,6 +209,11 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 	if err != nil {
 		return nil, typed(ctx, op, domain.ErrorCodeConfig, "configure agent detection", err)
 	}
+	// Detectors remember earlier screens per pane, so Rex needs its own.
+	rexDetector, err := newAgentDetector(cfg)
+	if err != nil {
+		return nil, typed(ctx, op, domain.ErrorCodeConfig, "configure agent detection", err)
+	}
 	if options.GitStatusCachePath == "" {
 		options.GitStatusCachePath = gitstatus.DefaultPath()
 	}
@@ -210,7 +223,21 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 		Launcher:   launcher,
 		Tmux:       tmux,
 		Stats:      stats.NewCollector(statsOptions),
+		Workspaces: []workspace.Backend{herdr.Session{}, rex.New(rex.Client{}, cfg.Tmux.Session, rexDetector)},
 	}, options)
+}
+
+// newAgentDetector returns nil when agent detection is turned off.
+func newAgentDetector(cfg config.Config) (*agents.Detector, error) {
+	if !cfg.Agents.Enabled {
+		return nil, nil
+	}
+	return agents.New(agents.Options{
+		Definitions: cfg.AgentDefinitions(),
+		QuietAfter:  cfg.Agents.QuietAfter.Duration,
+		IdleAfter:   cfg.Agents.IdleAfter.Duration,
+		ScanLines:   cfg.Agents.ScanLines,
+	})
 }
 
 // agentStatsOptions builds the agent-detection half of the stats collector.
@@ -219,16 +246,8 @@ func New(ctx context.Context, cfg config.Config, options Options) (*Service, err
 // every other op command already degrades gracefully without tmux, and agent
 // classification is an enhancement to the dashboard, not a prerequisite for it.
 func agentStatsOptions(cfg config.Config, tmuxConfig tmuxmanager.ManagerConfig) (stats.Options, error) {
-	if !cfg.Agents.Enabled {
-		return stats.Options{}, nil
-	}
-	detector, err := agents.New(agents.Options{
-		Definitions: cfg.AgentDefinitions(),
-		QuietAfter:  cfg.Agents.QuietAfter.Duration,
-		IdleAfter:   cfg.Agents.IdleAfter.Duration,
-		ScanLines:   cfg.Agents.ScanLines,
-	})
-	if err != nil {
+	detector, err := newAgentDetector(cfg)
+	if err != nil || detector == nil {
 		return stats.Options{}, err
 	}
 	capturer, err := tmuxmanager.NewPaneCapturer(tmuxConfig)
@@ -272,7 +291,7 @@ func NewWithDependencies(cfg config.Config, dependencies Dependencies, options O
 	})
 	return &Service{
 		config: cfg, catalog: dependencies.Catalog, repository: dependencies.Repository,
-		launcher: dependencies.Launcher, tmux: dependencies.Tmux, stats: dependencies.Stats,
+		launcher: dependencies.Launcher, tmux: dependencies.Tmux, stats: dependencies.Stats, workspaces: dependencies.Workspaces,
 		locks: locks, tmuxLockKey: tmuxSessionLockKey(cfg), updateRepos: options.EnableRepositoryUpdates,
 		projectOpeners: openers, customCommands: commands,
 		gitStatus: gitStatus, gitInterval: cfg.Stats.GitRefreshInterval.Duration,
@@ -517,7 +536,7 @@ func (s *Service) openResolved(ctx context.Context, project domain.Project, prof
 	}
 	opener := s.projectOpeners[profile]
 	if opener.Mode == domain.ProjectOpenModeGUI && newInstance {
-		return domain.OpenProjectResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "newInstance", "is only supported by tmux and herdr project openers")
+		return domain.OpenProjectResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "newInstance", "is not supported by GUI project openers")
 	}
 	release, err := s.locks.acquire(ctx, "project:"+project.ID)
 	if err != nil {
@@ -541,15 +560,15 @@ func (s *Service) openResolved(ctx context.Context, project domain.Project, prof
 		return domain.OpenProjectResult{Project: project, Profile: profile, Mode: opener.Mode, Warnings: warnings}, nil
 	}
 	editorCommand := process.Substitute(opener.Command, project.Path, s.config.RootDirectory)
-	if opener.Mode == domain.ProjectOpenModeHerdr {
-		if err := s.ensureHerdrDashboard(ctx); err != nil {
-			warnings = append(warnings, "herdr dashboard was not started: "+err.Error())
-		}
-		result, err := s.openInHerdr(ctx, project, profile, editorCommand, newInstance, deferSelection)
+	if opener.Mode != domain.ProjectOpenModeTmux {
+		result, err := s.openInWorkspace(ctx, opener.Mode, workspace.OpenRequest{
+			Project: project, Profile: profile, EditorCommand: editorCommand,
+			NewInstance: newInstance, DeferFocus: deferSelection,
+		})
 		if err != nil {
 			return domain.OpenProjectResult{}, err
 		}
-		result.Warnings = warnings
+		result.Warnings = append(warnings, result.Warnings...)
 		return result, nil
 	}
 	// Keep the session lock innermost so every path/project operation uses the
@@ -575,33 +594,42 @@ func (s *Service) openResolved(ctx context.Context, project domain.Project, prof
 	return result, nil
 }
 
-// ensureHerdrDashboard starts the op dashboard in its own Herdr workspace when
-// Herdr is the default way to open a project. The dashboard is a long-running
-// view of every workspace, so it lives beside them rather than inside one.
-func (s *Service) ensureHerdrDashboard(ctx context.Context) error {
-	if s.projectOpeners[s.config.Tmux.DefaultProfile].Mode != domain.ProjectOpenModeHerdr {
-		return nil
+// openInWorkspace opens the project in a multiplexer that shows it in its own
+// app, so op never attaches a terminal to it. When that multiplexer is the
+// default way to open a project, the op dashboard is started there too: it is a
+// long-running view of every workspace, so it lives beside them.
+func (s *Service) openInWorkspace(ctx context.Context, mode domain.ProjectOpenMode, request workspace.OpenRequest) (domain.OpenProjectResult, error) {
+	const op = "app.open_project"
+	var backend workspace.Backend
+	for _, candidate := range s.workspaces {
+		if candidate.Mode() == mode {
+			backend = candidate
+		}
 	}
-	directory := s.config.RepoDirectory
-	if directory == "" {
-		directory = s.config.RootDirectory
+	if backend == nil {
+		return domain.OpenProjectResult{}, domain.ResourceError(domain.ErrorCodeDependency, op, string(mode), "project opener mode is not available", nil)
 	}
-	_, err := (herdr.Session{}).EnsureDashboard(ctx, directory, "op dashboard")
-	return err
-}
-
-// openInHerdr opens the project in the Windows Herdr session: one workspace per
-// project and opener, with the editor in its pane. Herdr keeps its own client
-// attached, so op focuses the workspace instead of attaching a terminal.
-func (s *Service) openInHerdr(ctx context.Context, project domain.Project, profile, editorCommand string, newInstance, deferFocus bool) (domain.OpenProjectResult, error) {
-	session := herdr.Session{Client: herdr.Client{}}
-	result, err := session.OpenProject(ctx, herdr.OpenProjectRequest{
-		Project: project, Profile: profile, EditorCommand: editorCommand,
-		NewInstance: newInstance, DeferFocus: deferFocus,
-	})
+	// Two projects opened at once must not both create the shared session.
+	release, err := s.locks.acquire(ctx, "workspace:"+string(mode))
 	if err != nil {
-		return domain.OpenProjectResult{}, typed(ctx, "app.open_project", domain.CodeOf(err), "open herdr workspace", err)
+		return domain.OpenProjectResult{}, typed(ctx, op, domain.ErrorCodeConflict, "wait for "+string(mode)+" session", err)
 	}
+	defer release()
+	request.DashboardDirectory, request.DashboardCommand = s.config.RepoDirectory, defaultDashboardCommand
+	if request.DashboardDirectory == "" {
+		request.DashboardDirectory = s.config.RootDirectory
+	}
+	var warnings []string
+	if s.projectOpeners[s.config.Tmux.DefaultProfile].Mode == mode {
+		if err := backend.EnsureDashboard(ctx, request.DashboardDirectory, request.DashboardCommand); err != nil {
+			warnings = append(warnings, string(mode)+" dashboard was not started: "+err.Error())
+		}
+	}
+	result, err := backend.OpenProject(ctx, request)
+	if err != nil {
+		return domain.OpenProjectResult{}, typed(ctx, op, domain.CodeOf(err), "open "+mode.WorkspaceLabel(), err)
+	}
+	result.Warnings = append(warnings, result.Warnings...)
 	return result, nil
 }
 
@@ -633,8 +661,15 @@ func (s *Service) updateBeforeOpen(ctx context.Context, op string, project *doma
 
 func (s *Service) SelectPane(ctx context.Context, request domain.SelectPaneRequest) (domain.SelectPaneResult, error) {
 	const op = "app.select_pane"
-	if herdr.IsPaneID(request.PaneID) {
-		return selectHerdrPane(ctx, request.PaneID)
+	for _, backend := range s.workspaces {
+		if !backend.OwnsPane(request.PaneID) {
+			continue
+		}
+		result, err := backend.SelectPane(ctx, request.PaneID)
+		if err != nil {
+			return domain.SelectPaneResult{}, typed(ctx, op, domain.ErrorCodeDependency, "select "+string(backend.Mode())+" pane", err)
+		}
+		return result, nil
 	}
 	release, err := s.acquireTmuxMutation(ctx, op)
 	if err != nil {
@@ -646,16 +681,6 @@ func (s *Service) SelectPane(ctx context.Context, request domain.SelectPaneReque
 		return domain.SelectPaneResult{}, typed(ctx, op, domain.ErrorCodeDependency, "select tmux pane", err)
 	}
 	return domain.SelectPaneResult{Window: window, Pane: pane}, nil
-}
-
-// selectHerdrPane focuses a pane from the Herdr snapshot. Herdr's own client
-// shows the focus, so there is no tmux client to switch.
-func selectHerdrPane(ctx context.Context, paneID string) (domain.SelectPaneResult, error) {
-	if err := (herdr.Client{}).FocusPane(ctx, paneID); err != nil {
-		return domain.SelectPaneResult{}, typed(ctx, "app.select_pane", domain.ErrorCodeDependency, "focus herdr pane", err)
-	}
-	window := domain.TmuxWindow{ID: herdr.WorkspaceOfPane(paneID)}
-	return domain.SelectPaneResult{Window: window, Pane: domain.TmuxPane{ID: paneID, Active: true}}, nil
 }
 
 // RunProjectAction launches a built-in or configured local action.
@@ -747,61 +772,116 @@ func (s *Service) AttachOrSwitchTo(ctx context.Context, windowID string) error {
 	return nil
 }
 
-// GetTmuxSnapshot delegates immutable tmux state collection.
+// GetTmuxSnapshot returns the managed tmux session together with the sessions
+// of every other running multiplexer.
 func (s *Service) GetTmuxSnapshot(ctx context.Context) (domain.TmuxSnapshot, error) {
-	result, err := s.tmux.Snapshot(ctx)
-	if err != nil {
-		return domain.TmuxSnapshot{}, typed(ctx, "app.get_tmux_snapshot", domain.ErrorCodeDependency, "collect tmux snapshot", err)
-	}
-	if result.Session == nil {
-		if herdrSnapshot, _, herdrErr := (herdr.Client{}).Snapshot(ctx); herdrErr == nil && herdrSnapshot.Session != nil {
-			return herdrSnapshot, nil
-		}
-	}
-	return result, nil
+	result, _, err := s.snapshotSessions(ctx)
+	return result, err
 }
 
-// GetStatsSnapshot composes the current tmux snapshot with the stats collector.
+func (s *Service) snapshotSessions(ctx context.Context) (domain.TmuxSnapshot, []domain.PaneAgentState, error) {
+	collected := make(chan []workspaceSnapshot, 1)
+	go func() { collected <- s.snapshotWorkspaces(ctx) }()
+	result, err := s.tmux.Snapshot(ctx)
+	var agents []domain.PaneAgentState
+	for _, snapshot := range <-collected {
+		result.Workspaces = append(result.Workspaces, snapshot.sessions...)
+		agents = append(agents, snapshot.agents...)
+	}
+	if err != nil {
+		// tmux is optional when projects open in another multiplexer.
+		optional := s.projectOpeners[s.config.Tmux.DefaultProfile].Mode.WorkspaceLabel() != ""
+		if ctx.Err() != nil || !optional || len(result.Workspaces) == 0 {
+			return domain.TmuxSnapshot{}, nil, typed(ctx, "app.get_tmux_snapshot", domain.ErrorCodeDependency, "collect tmux snapshot", err)
+		}
+		result.CapturedAt, result.Session = time.Now(), nil
+	}
+	if result.Session == nil && len(result.Workspaces) > 0 {
+		result.Session, result.Workspaces = &result.Workspaces[0], result.Workspaces[1:]
+	}
+	return result, agents, nil
+}
+
+type workspaceSnapshot struct {
+	sessions []domain.TmuxSession
+	agents   []domain.PaneAgentState
+}
+
+// snapshotWorkspaces reads the multiplexers other than tmux at the same time.
+// One that is missing, not running, or too slow is left out.
+func (s *Service) snapshotWorkspaces(ctx context.Context) []workspaceSnapshot {
+	ctx, cancel := context.WithTimeout(ctx, workspaceSnapshotBudget)
+	defer cancel()
+	results := make([]*workspaceSnapshot, len(s.workspaces))
+	var wait sync.WaitGroup
+	for index, backend := range s.workspaces {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if sessions, agents, err := backend.Snapshot(ctx); err == nil {
+				results[index] = &workspaceSnapshot{sessions: sessions, agents: agents}
+			}
+		}()
+	}
+	wait.Wait()
+	snapshots := make([]workspaceSnapshot, 0, len(results))
+	for _, result := range results {
+		if result != nil {
+			snapshots = append(snapshots, *result)
+		}
+	}
+	return snapshots
+}
+
+// GetStatsSnapshot composes the current session snapshot with the stats
+// collector.
 func (s *Service) GetStatsSnapshot(ctx context.Context) (domain.StatsSnapshot, error) {
-	tmuxSnapshot, err := s.GetTmuxSnapshot(ctx)
+	snapshot, agents, err := s.snapshotSessions(ctx)
 	if err != nil {
 		return domain.StatsSnapshot{}, err
 	}
-	return s.GetStatsForTmux(ctx, tmuxSnapshot)
+	return s.collectStats(ctx, snapshot, agents)
 }
 
 // GetStatsForTmux keeps parent-facing pane references and detector observations
 // on the same tmux sample while retaining the collector's temporal baseline.
+// The other multiplexers are read again for the current state of their agents.
 func (s *Service) GetStatsForTmux(ctx context.Context, tmuxSnapshot domain.TmuxSnapshot) (domain.StatsSnapshot, error) {
-	result, err := s.stats.Collect(ctx, tmuxSnapshot)
+	var agents []domain.PaneAgentState
+	for _, snapshot := range s.snapshotWorkspaces(ctx) {
+		agents = append(agents, snapshot.agents...)
+	}
+	return s.collectStats(ctx, tmuxSnapshot, agents)
+}
+
+// collectStats adds the agents the other multiplexers classified to the ones
+// the collector finds in tmux.
+func (s *Service) collectStats(ctx context.Context, snapshot domain.TmuxSnapshot, agents []domain.PaneAgentState) (domain.StatsSnapshot, error) {
+	result, err := s.stats.Collect(ctx, snapshot)
 	if err != nil {
 		return domain.StatsSnapshot{}, typed(ctx, "app.get_stats_snapshot", domain.ErrorCodeInternal, "collect statistics", err)
 	}
-	s.addHerdrAgents(ctx, &result)
+	if len(agents) > 0 {
+		result.Agents = append(result.Agents, agents...)
+		result.AgentsError = ""
+	}
 	return result, nil
 }
 
-// addHerdrAgents appends the agents Herdr is tracking. Herdr classifies them
-// itself, so this never reads pane contents. A missing Herdr, or one that is
-// not running, leaves the tmux classification untouched.
-func (s *Service) addHerdrAgents(ctx context.Context, stats *domain.StatsSnapshot) {
-	_, agents, err := (herdr.Client{}).Snapshot(ctx)
-	if err != nil || len(agents) == 0 {
-		return
-	}
-	stats.Agents = append(stats.Agents, agents...)
-	if len(agents) > 0 {
-		stats.AgentsError = ""
-	}
-}
-
-// ResolveCurrentProject supports CLI targeting by checking the tmux project tag
-// first, then the Herdr workspace op was launched from, and finally an exact
+// ResolveCurrentProject supports CLI targeting by checking the workspace op was
+// launched from first, then the tmux project tag, and finally an exact
 // current-window name.
 func (s *Service) ResolveCurrentProject(ctx context.Context) (domain.Project, bool, error) {
 	const op = "app.resolve_current_project"
-	if project, found, err := s.projectFromHerdr(ctx); found || err != nil {
-		return project, found, err
+	for _, backend := range s.workspaces {
+		current, inside := backend.CurrentProject(ctx)
+		if !inside {
+			continue
+		}
+		project, found, err := s.projectFromWorkspace(ctx, current)
+		if found || err != nil || os.Getenv("TMUX") == "" {
+			return project, found, err
+		}
 	}
 	id, found, err := s.tmux.CurrentProjectID(ctx)
 	if err != nil {
@@ -833,34 +913,28 @@ func (s *Service) ResolveCurrentProject(ctx context.Context) (domain.Project, bo
 	return project, true, nil
 }
 
-// projectFromHerdr resolves the project for the Herdr workspace op was launched
-// in. HERDR_WORKSPACE_ID is set for every process Herdr starts, and the Windows
-// proxy forwards it into WSL. The workspace records its project when op opened
-// it; a workspace opened by hand falls back to its label matching a project name.
-func (s *Service) projectFromHerdr(ctx context.Context) (domain.Project, bool, error) {
-	workspaceID := os.Getenv("HERDR_WORKSPACE_ID")
-	if workspaceID == "" {
-		return domain.Project{}, false, nil
-	}
-	workspace, found, err := (herdr.Client{}).WorkspaceByID(ctx, workspaceID)
-	if err != nil || !found {
-		return domain.Project{}, false, nil
-	}
-	if workspace.ProjectID != "" {
-		project, err := s.catalog.ResolveByID(ctx, workspace.ProjectID)
+// projectFromWorkspace resolves the project recorded on a workspace. One opened
+// by hand falls back to its name matching a project name.
+func (s *Service) projectFromWorkspace(ctx context.Context, current workspace.Current) (domain.Project, bool, error) {
+	const op = "app.resolve_current_project"
+	if current.ProjectID != "" {
+		project, err := s.catalog.ResolveByID(ctx, current.ProjectID)
 		if err == nil {
 			return project, true, nil
 		}
 		if !domain.IsCode(err, domain.ErrorCodeNotFound) {
-			return domain.Project{}, false, typed(ctx, "app.resolve_current_project", domain.ErrorCodeInternal, "resolve herdr project", err)
+			return domain.Project{}, false, typed(ctx, op, domain.ErrorCodeInternal, "resolve workspace project", err)
 		}
 	}
-	project, err := s.catalog.ResolveByName(ctx, workspace.Label)
+	if current.Name == "" {
+		return domain.Project{}, false, nil
+	}
+	project, err := s.catalog.ResolveByName(ctx, current.Name)
 	if err != nil {
 		if domain.IsCode(err, domain.ErrorCodeNotFound) {
 			return domain.Project{}, false, nil
 		}
-		return domain.Project{}, false, typed(ctx, "app.resolve_current_project", domain.ErrorCodeInternal, "resolve herdr workspace label", err)
+		return domain.Project{}, false, typed(ctx, op, domain.ErrorCodeInternal, "resolve workspace name", err)
 	}
 	return project, true, nil
 }

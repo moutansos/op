@@ -232,7 +232,7 @@ func TestRoutesDelegateDomainRequests(t *testing.T) {
 			return domain.TmuxSnapshot{Session: &domain.TmuxSession{ID: "$1", Name: "code"}}, nil
 		},
 		selectPane: func(_ context.Context, request domain.SelectPaneRequest) (domain.SelectPaneResult, error) {
-			if request.PaneID != "%12" && request.PaneID != "w3:p1" {
+			if request.PaneID != "%12" && request.PaneID != "w3:p1" && !strings.HasPrefix(request.PaneID, "block:") {
 				t.Fatalf("unexpected select request: %#v", request)
 			}
 			return domain.SelectPaneResult{Window: domain.TmuxWindow{ID: "@3", Name: "project"}, Pane: domain.TmuxPane{ID: request.PaneID, Active: true}}, nil
@@ -266,6 +266,11 @@ func TestRoutesDelegateDomainRequests(t *testing.T) {
 	herdrPane := request(handler, http.MethodPost, "/v1/tmux/panes/w3:p1/select", "", testToken, "")
 	if herdrPane.Code != http.StatusOK || !strings.Contains(herdrPane.Body.String(), `"id":"w3:p1"`) {
 		t.Fatalf("select herdr pane: %d %s", herdrPane.Code, herdrPane.Body.String())
+	}
+	rexID := "block:00000000-0000-7000-8000-000000000001"
+	rexPane := request(handler, http.MethodPost, "/v1/tmux/panes/"+rexID+"/select", "", testToken, "")
+	if rexPane.Code != http.StatusOK || !strings.Contains(rexPane.Body.String(), rexID) {
+		t.Fatalf("select rex pane: %d %s", rexPane.Code, rexPane.Body.String())
 	}
 	invalidPane := request(handler, http.MethodPost, "/v1/tmux/panes/not-a-pane/select", "", testToken, "")
 	if invalidPane.Code != http.StatusBadRequest {

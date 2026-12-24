@@ -125,6 +125,12 @@
       "command": "nvim ."
     },
     {
+      "id": "rex",
+      "name": "Rex",
+      "mode": "rex",
+      "command": "nvim ."
+    },
+    {
       "id": "nvim",
       "name": "Neovim in tmux",
       "mode": "tmux",

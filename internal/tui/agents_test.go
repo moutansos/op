@@ -336,3 +336,16 @@ func TestAgentsViewKeepsBadgeWhenNarrow(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsViewNamesOtherMultiplexers(t *testing.T) {
+	model := agentsFixture()
+	session := rexSession()
+	model.tmux.Workspaces = []domain.TmuxSession{session}
+	model.stats.Agents = append(model.stats.Agents, domain.PaneAgentState{
+		PaneID: session.Windows[0].Panes[0].ID, WindowName: "memex", AgentName: "claude", Activity: domain.AgentActivityWorking,
+	})
+	model.syncLines()
+	if view := model.View(); !strings.Contains(view, "memex  claude  Rex") || strings.Contains(view, "agents  Rex") {
+		t.Fatalf("agents view:\n%s", view)
+	}
+}

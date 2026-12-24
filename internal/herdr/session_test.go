@@ -107,13 +107,6 @@ func TestWorkspaceByIDFindsRecordedProject(t *testing.T) {
 	}
 }
 
-func TestWindowsPathPassesThrough(t *testing.T) {
-	got, err := windowsPath(context.Background(), `C:\repos\demo`)
-	if err != nil || got != `C:\repos\demo` {
-		t.Fatalf("windowsPath() = %q, %v", got, err)
-	}
-}
-
 // herdrScript answers the CLI calls OpenProject makes, in Herdr's JSON shape.
 type herdrScript struct {
 	commands []string

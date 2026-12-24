@@ -151,9 +151,12 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 		windowsProcesses = groupWindowsProcesses(sample.Processes)
 	}
 
-	if tmux.Session != nil {
-		for _, window := range tmux.Session.Windows {
+	for _, session := range tmux.Sessions() {
+		for _, window := range session.Windows {
 			for _, pane := range window.Panes {
+				if !session.IsTmux() && pane.PID <= 0 {
+					continue
+				}
 				stats, foreground, err := c.collectPane(ctx, processTable, capturedAt, elapsed, window.Name, pane, currentCPU)
 				if err != nil {
 					return domain.StatsSnapshot{}, err
@@ -162,6 +165,9 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 					attachWindowsProcesses(&stats, windowsProcesses[windowsPaneKey{server: server, pane: pane.ID}])
 				}
 				processes = append(processes, stats)
+				if !session.IsTmux() {
+					continue
+				}
 				foregrounds[pane.ID] = c.agentForeground(pane, foreground, stats.WindowsProcesses)
 			}
 		}
@@ -193,7 +199,8 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 // foreground processes already resolved while walking the pane trees, so no pane
 // is inspected twice. Panes without a recognized agent are never captured, which
 // keeps tmux invocations proportional to the number of agents rather than to the
-// number of panes.
+// number of panes. Other multiplexers classify their own agents, so only tmux
+// panes are considered.
 func (c *Collector) collectAgents(
 	ctx context.Context,
 	capturedAt time.Time,
@@ -203,20 +210,22 @@ func (c *Collector) collectAgents(
 	if c.detector == nil {
 		return nil
 	}
-	if tmux.Session == nil {
-		return c.detector.Classify(ctx, capturedAt, nil, c.capturer)
-	}
 	panes := make([]agents.Pane, 0, len(foregrounds))
-	for _, window := range tmux.Session.Windows {
-		for _, pane := range window.Panes {
-			panes = append(panes, agents.Pane{
-				PaneID:     pane.ID,
-				WindowName: window.Name,
-				RootPID:    pane.PID,
-				Command:    pane.CurrentCommand,
-				Dead:       pane.Dead,
-				Foreground: foregrounds[pane.ID],
-			})
+	for _, session := range tmux.Sessions() {
+		if !session.IsTmux() {
+			continue
+		}
+		for _, window := range session.Windows {
+			for _, pane := range window.Panes {
+				panes = append(panes, agents.Pane{
+					PaneID:     pane.ID,
+					WindowName: window.Name,
+					RootPID:    pane.PID,
+					Command:    pane.CurrentCommand,
+					Dead:       pane.Dead,
+					Foreground: foregrounds[pane.ID],
+				})
+			}
 		}
 	}
 	return c.detector.Classify(ctx, capturedAt, panes, c.capturer)
@@ -464,11 +473,8 @@ func (unavailableProcessSnapshot) Parent(int32) (int32, bool) {
 }
 
 func paneCount(snapshot domain.TmuxSnapshot) int {
-	if snapshot.Session == nil {
-		return 0
-	}
 	count := 0
-	for _, window := range snapshot.Session.Windows {
+	for _, window := range snapshot.Windows() {
 		count += len(window.Panes)
 	}
 	return count

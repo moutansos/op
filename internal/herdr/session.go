@@ -2,11 +2,10 @@ package herdr
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/workspace"
 )
 
 // Session manages one Herdr session. A project opens as its own workspace and
@@ -20,15 +19,7 @@ type Session struct {
 }
 
 // OpenProjectRequest describes one project to open in the session.
-type OpenProjectRequest struct {
-	Project       domain.Project
-	Profile       string
-	EditorCommand string
-	// NewInstance creates another workspace even when one already exists.
-	NewInstance bool
-	// DeferFocus records the workspace without selecting it.
-	DeferFocus bool
-}
+type OpenProjectRequest = workspace.OpenRequest
 
 // OpenProject reuses the workspace op created for this project and profile, or
 // creates one. The workspace is focused unless DeferFocus is set.
@@ -40,7 +31,7 @@ func (s Session) OpenProject(ctx context.Context, request OpenProjectRequest) (d
 	if request.Project.Path == "" {
 		return domain.OpenProjectResult{}, domain.FieldError(domain.ErrorCodeInvalidArgument, op, "project.path", "must not be empty")
 	}
-	directory, err := windowsPath(ctx, request.Project.Path)
+	directory, err := workspace.WindowsPath(ctx, request.Project.Path)
 	if err != nil {
 		return domain.OpenProjectResult{}, DependencyError(op, "convert project path for herdr", err)
 	}
@@ -123,16 +114,7 @@ func (s Session) instanceLabel(ctx context.Context, base string) (string, error)
 	for _, workspace := range workspaces {
 		used[workspace.Label] = true
 	}
-	if !used[base] {
-		return base, nil
-	}
-	for index := 2; index < 1000; index++ {
-		candidate := fmt.Sprintf("%s-%d", base, index)
-		if !used[candidate] {
-			return candidate, nil
-		}
-	}
-	return "", errors.New("exhausted herdr workspace names")
+	return workspace.InstanceName(base, used)
 }
 
 func resultOf(request OpenProjectRequest, workspace Workspace, reused bool) domain.OpenProjectResult {

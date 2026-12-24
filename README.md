@@ -145,8 +145,8 @@ Commands:
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
 | `op issues [--directory DIR]`                                                 | Browse, create, comment on, and close issues in the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `I`. See [Issue Viewer](#issue-viewer).          |
 | `op ci [--directory DIR]`                                                     | Browse recent CI runs, read job logs, and start workflows or pipelines for the checkout containing `DIR` (default: the working directory). See [CI Runs](#ci-runs). |
-| `op projects [--json \| --select]`                                            | List discovered projects and custom entries, or use `--select` to open one interactively. Bound to tmux `prefix` + `P`; see [Menu Popup](#menu-popup).                                  |
-| `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` applies to tmux openers.                                                                                        |
+| `op projects [--json \| --select [--popup]]`                                   | List discovered projects and custom entries, or use `--select` to open one interactively. `--popup` starts at the menu of the current project, for a [Rex](#rex) key binding. Bound to tmux `prefix` + `P`; see [Menu Popup](#menu-popup).                                  |
+| `op open <id-or-exact-name> [--profile NAME] [--new-instance]`                | Open a project with the default or named configured opener. `--new-instance` does not apply to GUI openers.                                                                                |
 | `op clone <url> [--directory NAME] [--open] [--profile NAME]`                 | Clone an HTTPS, SSH, or SCP-style Git URL. `--profile` requires `--open`.                                                                                                                   |
 | `op new <name> [--open] [--profile NAME]`                                     | Initialize a repository under `repoDirectory`.                                                                                                                                              |
 | `op worktree <project> <branch> [--directory NAME] [--open] [--profile NAME]` | Create a new branch and sibling worktree.                                                                                                                                                   |
@@ -155,6 +155,7 @@ Commands:
 | `op config`                                                                   | Open the loaded configuration file in the configured `editor` (`nvim` by default), then report whether the saved file loads. A file that does not load still opens, with `nvim`.            |
 | `op service install\|uninstall\|start\|stop\|restart\|status\|logs`              | Manage `op serve` as a systemd user service. See [systemd User Service](#systemd-user-service).                                                                                             |
 | `op notify install-claude\|install-grok\|install-codex\|install-copilot`        | Install hook plugins that forward Claude / Grok / Codex / Copilot events to `op serve`.                                                                                                     |
+| `op rex install-keys [--target DIR] [--op PATH] [--force]`                    | Bind the project menu and pull requests to keys in Rex. See [Rex](#rex). |
 | `op remote projects`                                                          | List projects from a remote server.                                                                                                                                                         |
 | `op remote clone <url> [--directory NAME] [--open] [--profile NAME]`          | Queue a remote clone and print its job JSON.                                                                                                                                                |
 | `op remote open <project-id> [--profile NAME] [--new-instance]`               | Open/select a remote project window.                                                                                                                                                        |
@@ -172,7 +173,7 @@ then opens one action menu with two groups:
 
 - Actions that run in the current terminal and leave the managed session alone: `nvim`, `cd-here`,
   optional `vs-code`, `pull-requests`, `issues`, `ci`, and configured custom commands. These come first.
-- Every configured project opener, default profile first, which opens the project in the managed
+- Every configured project opener, [default](#project-openers) first, which opens the project in the managed
   session. A tmux opener attaches an outside shell, or switches an existing tmux client, directly to
   the project window; a GUI opener launches without changing tmux.
 
@@ -242,7 +243,7 @@ Keys:
 | `/`                  | Start fuzzy filtering in the project list. Window focus also re-enters filter mode.      |
 | `up`/`down`, `j`/`k` | Navigate the focused list, tmux pane tree, or action chooser.                            |
 | `enter`              | Open the selected project, submit a form, or switch to the focused tmux pane.            |
-| `a`                  | Choose a configured tmux or GUI project opener.                                          |
+| `a`                  | Choose a configured project opener.                                                      |
 | `w`                  | Create a worktree for the selected project.                                              |
 | `n`                  | Create and open a repository.                                                            |
 | `c`                  | Clone a repository and show its progress.                                                |
@@ -264,7 +265,7 @@ project. Dashboard `enter` and `a` choose how the project should open; the targe
 `nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `issues`, `ci`, `choose-another-project`, and custom
 commands. All but `choose-another-project` act on the current project. `choose-another-project` opens the project catalog
 and then that project's action menu, without offering another project switch.
-Create, clone, and worktree forms open their result using the configured default profile. The clone
+Create, clone, and worktree forms open their result using the [default opener](#project-openers). The clone
 screen stays visible until the repository is ready to open.
 
 ## Agents
@@ -789,12 +790,18 @@ Providers: `discord`, `msteams`, `webhook`, and `parent` (forwards a normalized 
 
 ### Project Openers
 
-`projectOpeners` defines the choices shown by dashboard project search. `tmux.defaultProfile` is the
-opener ID used by `enter`, create, clone, worktree, and `op open` when no profile is supplied.
+`projectOpeners` defines the choices shown by dashboard project search. When no profile is supplied,
+`enter`, create, clone, worktree, and `op open` use an opener that matches where `op` runs: inside
+tmux, Herdr, or Rex, the first opener with that `mode`. `tmux.defaultProfile` is the opener ID used
+in a plain terminal. It is also used inside a multiplexer when its mode matches, when it is a GUI
+opener, or when no opener has the matching mode.
 
 - `mode: "tmux"` creates or selects a managed tmux project window. `command` runs in its main pane;
   the configured preferred-shell pane is still created below it. Windows are reused by project ID
   and opener ID, so the same project can have separate Neovim and opencode windows.
+- `mode: "herdr"` creates or selects a Herdr workspace with `command` in its pane.
+- `mode: "rex"` creates or selects a tab in the managed Rex session with `command` in its terminal.
+  See [Rex](#rex).
 - `mode: "gui"` runs `command` in the project directory without creating or selecting a tmux
   window. Set `runInPreferredShell` only when the command needs shell syntax.
 - `{{path}}` and `{{oproot}}` use the same shell-safe substitutions as custom commands. Direct GUI
@@ -804,6 +811,47 @@ For WSL, GUI opener commands can call Windows-visible launchers already availabl
 example `code {{path}}` or a configured Visual Studio helper. A native-Windows Neovim tmux layout can
 likewise be represented by a tmux opener command that starts the appropriate Windows executable from
 WSL; `op` remains responsible for the tmux layout rather than hardcoding editor-specific variants.
+
+### Rex
+
+With a `"mode": "rex"` opener, projects open as tabs of one [Rex](https://www.superlogical.com/rex)
+session, the way they open as windows of the managed tmux session. The session is named by
+`tmux.session` (`code` by default) and is created when the first project opens. `op` finds `rex.exe`
+in `PATH` or in Rex's Windows install directory, from Windows and from WSL. Each tab's terminal is
+labeled `op:<project ID>:<opener ID>`; that label is how `op` finds the tab again, even after it moves
+to another session, so renaming the terminal makes the next open create a new tab.
+
+Turn on **Settings > General > Remote Control** in Rex so `op` can switch the app from another session
+to this one. Without it, switching tabs works while the app shows the managed session or when `op`
+runs inside it. From elsewhere a project still opens, with a warning that Rex did not switch to it,
+and selecting a Rex terminal on the dashboard reports an error.
+
+When `op` creates the session, its first tab, named `op`, runs the dashboard. When
+`tmux.defaultProfile` is a Rex opener, opening a project also brings that tab back if it was closed.
+Plain `op` in a Rex terminal shows the action menu of that tab's project, and
+`choose-another-project` there opens the catalog to switch projects. Background agent runs are not
+available in Rex.
+
+Rex takes key bindings only from its configuration, so `op` cannot add them while it runs the way it
+does in tmux. Install them once instead:
+
+```sh
+op rex install-keys   # --op PATH when op.exe is not in %LOCALAPPDATA%\Programs\op
+```
+
+This binds `ctrl+b P` to the project menu and `ctrl+b R` to pull requests, each in a floating window.
+The bindings are written to `op.lua` beside Rex's `init.lua`, which gets a `require("op")` line if it
+has none, and Rex reloads its configuration. Run the command again to update the bindings after
+upgrading `op`; it replaces `op.lua`, so keep your own bindings in `init.lua`. To remove them, delete
+the `require("op")` line and `op.lua`, then run `rex config reload`.
+The window opens over the focused terminal, starts in its directory, and closes when `op` exits. As in
+tmux, `P` opens the menu of the tab's project, or the catalog in any other tab. `R` shows the pull
+requests of the directory's repository, or of the tab's project when the directory is not in one.
+
+Agent state comes from the [program status](https://www.superlogical.com/rex/docs/build/program-status)
+an agent reports to Rex. An agent that reports none is recognized by its process and read from the
+screen, as in tmux. Rex cannot see processes inside WSL, so an agent running there is only listed
+when it reports its status.
 
 ### Custom Commands
 
@@ -957,6 +1005,12 @@ cannot be inspected do not fail the whole dashboard. Host/process stats refresh 
 `stats.tmuxRefreshInterval` (5 seconds by default). Process statistics use the panes from the most
 recent tmux refresh, because each tmux snapshot runs a few tmux commands per window. The last
 successful snapshot remains visible and is marked stale if a refresh fails.
+
+The Tmux panel and `op agents` also list running Herdr workspaces and Rex
+sessions, under the name of the multiplexer they belong to. `GET /v1/tmux` returns them in
+`workspaces`, and `GET /v1/state` sets `mode` on every window. Selecting a pane works for all of
+them. The process tree covers Rex terminals only when `op` runs on the same system as Rex, so not
+from WSL, and never covers Herdr.
 
 ### Repository State
 

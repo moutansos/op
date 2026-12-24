@@ -84,11 +84,8 @@ type tmuxTreeLine struct {
 }
 
 func (m Model) tmuxPanes() []domain.TmuxPane {
-	if m.tmux.Session == nil {
-		return nil
-	}
 	var panes []domain.TmuxPane
-	for _, window := range m.tmux.Session.Windows {
+	for _, window := range m.tmux.Windows() {
 		panes = append(panes, window.Panes...)
 	}
 	return panes
@@ -178,20 +175,72 @@ func (m Model) tmuxTreeLines(width, height int) []tmuxTreeLine {
 	if width < 1 {
 		width = 1
 	}
-	session := m.tmux.Session
 	agentStates := m.agentsByPane()
 	processes := m.processesByPane()
 
+	var lines []tmuxTreeLine
+	for index, session := range m.tmux.Sessions() {
+		summary := sessionSummary(session)
+		if waiting := m.agentsNeedingAttention(); index == 0 && waiting > 0 {
+			summary += "  " + waitingStyle.Render(fmt.Sprintf("%d waiting", waiting))
+		}
+		lines = append(lines, tmuxTreeLine{text: summary})
+		lines = append(lines, m.sessionTreeLines(session, width, agentStates, processes)...)
+	}
+	return limitTreeLines(lines, height)
+}
+
+// sessionSummary describes a session, counting what its multiplexer calls a
+// window.
+func sessionSummary(session domain.TmuxSession) string {
 	attached := "detached"
 	if session.Attached {
 		attached = "attached"
 	}
-	summary := fmt.Sprintf("%s  %s  %d windows", session.Name, attached, len(session.Windows))
-	if waiting := m.agentsNeedingAttention(); waiting > 0 {
-		summary += "  " + waitingStyle.Render(fmt.Sprintf("%d waiting", waiting))
+	unit := "window"
+	if source := sourceName(session.Mode); source != "" {
+		unit = strings.TrimPrefix(session.Mode.WorkspaceLabel(), source+" ")
 	}
-	lines := []tmuxTreeLine{{text: summary}}
+	return fmt.Sprintf("%s  %s  %d %ss", sessionName(session), attached, len(session.Windows), unit)
+}
 
+// sessionName puts the multiplexer in front of the name of a session outside
+// tmux. Herdr has a single session with nothing more to its name.
+func sessionName(session domain.TmuxSession) string {
+	source := sourceName(session.Mode)
+	switch {
+	case source == "":
+		return session.Name
+	case session.Name == "" || strings.EqualFold(session.Name, source):
+		return source
+	default:
+		return source + " " + session.Name
+	}
+}
+
+// sourceName names a multiplexer other than tmux, or returns empty for tmux.
+func sourceName(mode domain.ProjectOpenMode) string {
+	name, _, _ := strings.Cut(mode.WorkspaceLabel(), " ")
+	return name
+}
+
+// shortPaneID abbreviates a Rex terminal ID to its last digits, which the Rex
+// CLI accepts in place of the full ID.
+func shortPaneID(id string) string {
+	const digits = 8
+	if uuid, ok := strings.CutPrefix(id, "block:"); ok && len(uuid) > digits {
+		return uuid[len(uuid)-digits:]
+	}
+	return id
+}
+
+func (m Model) sessionTreeLines(
+	session domain.TmuxSession,
+	width int,
+	agentStates map[string]domain.PaneAgentState,
+	processes map[string]domain.PaneProcessStats,
+) []tmuxTreeLine {
+	var lines []tmuxTreeLine
 	for windowIndex, window := range session.Windows {
 		windowBranch, windowTrunk := treeBranch(windowIndex == len(session.Windows)-1)
 		marker := " "
@@ -223,7 +272,7 @@ func (m Model) tmuxTreeLines(width, height int) []tmuxTreeLine {
 			}
 		}
 	}
-	return limitTreeLines(lines, height)
+	return lines
 }
 
 func limitTreeLines(lines []tmuxTreeLine, height int) []tmuxTreeLine {
@@ -248,7 +297,7 @@ func (m Model) renderPaneLine(
 	selected bool,
 ) string {
 	badgeText, badgeStyle := agentBadge(agent)
-	body := pane.ID + "  " + paneCommandLabel(pane, process)
+	body := shortPaneID(pane.ID) + "  " + paneCommandLabel(pane, process)
 	if pane.Dead {
 		body += "  [dead]"
 	} else if process.ProcessCount > 1 {
@@ -277,6 +326,9 @@ func paneCommandLabel(pane domain.TmuxPane, process domain.PaneProcessStats) str
 	command := process.ForegroundCommand
 	if command == "" {
 		command = pane.CurrentCommand
+	}
+	if pane.PID == 0 {
+		return command
 	}
 	if process.ForegroundPID > 0 && process.ForegroundPID != pane.PID {
 		return fmt.Sprintf("%s %d\u2192%d", command, pane.PID, process.ForegroundPID)

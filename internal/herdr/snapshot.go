@@ -79,31 +79,31 @@ func (c Client) Snapshot(ctx context.Context) (domain.TmuxSnapshot, []domain.Pan
 		withAgents = append(withAgents, windows[index])
 	}
 	windows = withAgents
-	return domain.TmuxSnapshot{CapturedAt: time.Now(), Session: &domain.TmuxSession{ID: "herdr", Name: "herdr", Attached: true, Windows: windows}}, agents, nil
+	return domain.TmuxSnapshot{CapturedAt: time.Now(), Session: &domain.TmuxSession{ID: "herdr", Name: "herdr", Mode: domain.ProjectOpenModeHerdr, Attached: true, Windows: windows}}, agents, nil
 }
 
 // EnsureDashboard makes sure the session has a workspace running the op
-// dashboard and returns its id. An existing dashboard workspace is reused, so
-// the dashboard survives detach and reappears in the same place.
-func (s Session) EnsureDashboard(ctx context.Context, directory, command string) (Workspace, error) {
+// dashboard. An existing dashboard workspace is reused, so the dashboard
+// survives detach and reappears in the same place.
+func (s Session) EnsureDashboard(ctx context.Context, directory, command string) error {
 	workspaces, err := s.Client.ListWorkspaces(ctx)
 	if err != nil {
-		return Workspace{}, err
+		return err
 	}
 	for _, workspace := range workspaces {
 		if workspace.Profile == dashboardToken {
-			return workspace, nil
+			return nil
 		}
 	}
 	created, err := s.Client.CreateWorkspace(ctx, directory, DashboardLabel, "", dashboardToken)
 	if err != nil {
-		return Workspace{}, err
+		return err
 	}
 	if strings.TrimSpace(command) != "" {
 		if err := s.Client.Run(ctx, created.EditorPane, command); err != nil {
 			_ = s.Client.CloseWorkspace(context.WithoutCancel(ctx), created.ID)
-			return Workspace{}, err
+			return err
 		}
 	}
-	return created, nil
+	return nil
 }
