@@ -22,11 +22,12 @@ func (c Config) AgentDefinitions() []agents.Definition {
 	definitions := make([]agents.Definition, 0, len(c.Agents.Definitions))
 	for _, definition := range c.Agents.Definitions {
 		definitions = append(definitions, agents.Definition{
-			Name:             definition.Name,
-			Match:            definition.Match,
-			BusyPatterns:     definition.BusyPatterns,
-			PromptPatterns:   definition.PromptPatterns,
-			ApprovalPatterns: definition.ApprovalPatterns,
+			Name:               definition.Name,
+			Match:              definition.Match,
+			BusyPatterns:       definition.BusyPatterns,
+			PromptPatterns:     definition.PromptPatterns,
+			PermissionPatterns: definition.PermissionPatterns,
+			ApprovalPatterns:   definition.ApprovalPatterns,
 		})
 	}
 	return definitions
@@ -99,6 +100,8 @@ type AgentDefinition struct {
 	// PromptPatterns are regular expressions that appear when the agent is
 	// offering an input line.
 	PromptPatterns []string `json:"promptPatterns,omitempty"`
+	// PermissionPatterns match requests for access to a tool or resource.
+	PermissionPatterns []string `json:"permissionPatterns,omitempty"`
 	// ApprovalPatterns are regular expressions that appear when the agent is
 	// blocked on an explicit confirmation.
 	ApprovalPatterns []string `json:"approvalPatterns,omitempty"`

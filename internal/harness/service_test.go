@@ -51,6 +51,16 @@ func TestInventoryFindsHarnessesAndPrefersOpenCodeV2(t *testing.T) {
 	}
 }
 
+func TestInventoryDetectsAntigravityCLI(t *testing.T) {
+	bin := installFakes(t, "agy")
+	detector := NewDetector(&fakeRunner{versions: map[string]string{"agy": "1.6.4"}})
+	detector.dirs = func() []string { return []string{bin} }
+	tool, ok := detector.Inventory(context.Background(), false).Find("antigravity")
+	if !ok || !tool.Installed || tool.Launchable || tool.Path != filepath.Join(bin, "agy") || tool.Version != "1.6.4" {
+		t.Fatalf("Antigravity CLI inventory = %+v", tool)
+	}
+}
+
 func TestInventoryExplainsWhatCannotRun(t *testing.T) {
 	bin := installFakes(t, "opencode", "claude")
 	runner := &fakeRunner{versions: map[string]string{"opencode": "1.4.2", "claude": "2.1.0"}}

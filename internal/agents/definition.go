@@ -45,6 +45,8 @@ type Definition struct {
 	// PromptPatterns mark a terminal that is offering the operator an input
 	// line. They are only consulted once the pane has gone quiet.
 	PromptPatterns []string
+	// PermissionPatterns mark requests for access to a tool or resource.
+	PermissionPatterns []string
 	// ApprovalPatterns mark an explicit confirmation dialog. They take
 	// precedence over quiescence because such a dialog is a hard block whether
 	// or not it just finished rendering.
@@ -92,6 +94,10 @@ var genericNewScreenPatterns = []string{
 	`(?i)\bnew session\b`,
 	`(?i)\brecent sessions?\b`,
 	`(?is)\bask anything\b[\s\S]*\btab agents\b`,
+	// agy repaints its logo as account and model details load. Require the
+	// empty composer directly after the logo or announcement, since the
+	// banner can remain visible above a short conversation.
+	`(?m)^[ \t]*▄▀▀▄[ \t]+Antigravity CLI [^\n]+\n(?:[ \t]*[▄▀][^\n]*\n){4}(?:[ \t]*(?:┃[^\n]*)?\n)*[ \t]*─+\n>[ \t]*\n─+`,
 }
 
 // genericPermissionPatterns recognize hard permission prompts. They are checked
@@ -171,6 +177,20 @@ func Builtins() []Definition {
 			Match: []string{"gemini"},
 		},
 		{
+			// The normal > prompt and ? for shortcuts footer are generic.
+			Name:         "antigravity",
+			Match:        []string{"agy"},
+			BusyPatterns: []string{`(?im)\besc to cancel\)?[ \t]*$`},
+			PermissionPatterns: []string{
+				`(?im)^[ \t]*(?:🔓[ \t]*)?Allow (access to this (file|URL)|creation of this file|calling this tool|administrator elevation|sandbox bypass for command execution)\?[ \t]*$`,
+			},
+			ApprovalPatterns: []string{
+				`(?im)^[ \t]*(Do you trust the contents of this project|Run this command|Accept this file edit)\?[ \t]*$`,
+				// When the question has scrolled off, the choices still block.
+				`(?im)^[ \t]*>?[ \t]*Yes, allow (once|access|tool call|creation)[ \t]*$`,
+			},
+		},
+		{
 			Name:  "grok",
 			Match: []string{"grok"},
 		},
@@ -209,7 +229,7 @@ func compile(definitions []Definition) ([]compiledDefinition, error) {
 		if err != nil {
 			return nil, err
 		}
-		permission, err := compilePatterns(name, "permissionPatterns", nil, genericPermissionPatterns)
+		permission, err := compilePatterns(name, "permissionPatterns", definition.PermissionPatterns, genericPermissionPatterns)
 		if err != nil {
 			return nil, err
 		}

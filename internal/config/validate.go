@@ -168,9 +168,10 @@ func validateAgents(config AgentsConfig) error {
 			}
 		}
 		for field, patterns := range map[string][]string{
-			"busyPatterns":     definition.BusyPatterns,
-			"promptPatterns":   definition.PromptPatterns,
-			"approvalPatterns": definition.ApprovalPatterns,
+			"busyPatterns":       definition.BusyPatterns,
+			"promptPatterns":     definition.PromptPatterns,
+			"permissionPatterns": definition.PermissionPatterns,
+			"approvalPatterns":   definition.ApprovalPatterns,
 		} {
 			for j, pattern := range patterns {
 				if _, err := regexp.Compile(pattern); err != nil {
