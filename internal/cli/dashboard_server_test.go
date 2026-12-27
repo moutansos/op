@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,6 +203,57 @@ func TestDashboardParentLinkWithoutLocalListener(t *testing.T) {
 	}
 	if runtime.serverCalls != 0 {
 		t.Fatalf("unexpected local listener: %d", runtime.serverCalls)
+	}
+}
+
+func TestDashboardKeepsNotificationLogsOffTheTerminal(t *testing.T) {
+	runtimeDir := t.TempDir()
+	runtime := newTestRuntime()
+	runtime.lookup["XDG_RUNTIME_DIR"] = runtimeDir
+	options := runtime.options()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	load := options.LoadConfig
+	options.LoadConfig = func(path string) (config.LoadResult, error) {
+		result, err := load(path)
+		result.Config.Server.Enabled = true
+		result.Config.Server.Listen = address
+		result.Config.Server.Token = "config-token"
+		result.Config.Notifications.Enabled = true
+		result.Config.Notifications.OpenCode2.Enabled = true
+		result.Config.Notifications.OpenCode2.BaseURL = "http://127.0.0.1:1"
+		result.Config.Notifications.OpenCode2.Password = "pw"
+		return result, err
+	}
+	options.RunServer = runServer
+	options.RunTUI = func(ctx context.Context, _ domain.Service, _ tui.Options) error {
+		logPath := filepath.Join(runtimeDir, "op", "dashboard.log")
+		deadline := time.After(3 * time.Second)
+		for {
+			body, err := os.ReadFile(logPath)
+			if err == nil && strings.Contains(string(body), "opencode2 sse disconnected") {
+				return nil
+			}
+			select {
+			case <-deadline:
+				t.Fatalf("dashboard.log = %q (read %v), stderr = %q", body, err, runtime.stderr.String())
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if code := Run(ctx, []string{"dashboard"}, options); code != 0 {
+		t.Fatalf("exit %d: %s", code, runtime.stderr.String())
+	}
+	if strings.Contains(runtime.stderr.String(), "level=") || strings.Contains(runtime.stderr.String(), "opencode2") {
+		t.Fatalf("stderr leaked dashboard logs:\n%s", runtime.stderr.String())
 	}
 }
 
