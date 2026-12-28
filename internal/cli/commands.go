@@ -47,16 +47,6 @@ const (
 // action in the current terminal.
 const openInSessionIDPrefix = "open-in-session:"
 
-type projectMenuMode uint8
-
-const (
-	projectActionsOnly projectMenuMode = iota
-	currentProjectActions
-	currentProjectPicker // prefix+P keeps the catalog's Enter/Tab behavior
-	terminalActionsFirst
-	defaultOpenerFirst
-)
-
 func (r *runner) runLocal(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return r.runDefault(ctx)
@@ -102,17 +92,12 @@ func (r *runner) runDefault(ctx context.Context) error {
 		return err
 	}
 	if multiplexer != "" && !r.globals.noTarget {
-		menu := currentProjectActions
-		if multiplexer == domain.ProjectOpenModeRex {
-			// Rex has no op key binding for switching projects, so this menu does it.
-			menu = currentProjectPicker
-		}
-		if handled, err := r.currentProjectMenu(ctx, service, menu); handled || err != nil {
+		if handled, err := r.currentProjectMenu(ctx, service); handled || err != nil {
 			return err
 		}
 	}
 	if !r.globals.noTarget {
-		return r.chooseProjectToOpen(ctx, service, false)
+		return r.chooseProjectToOpen(ctx, service)
 	}
 	ensured, err := service.EnsureMainSession(ctx)
 	if err != nil {
@@ -126,27 +111,28 @@ func (r *runner) runDefault(ctx context.Context) error {
 
 // A canceled action menu still handled the request; only an unmatched pane
 // should fall through to the project catalog.
-func (r *runner) currentProjectMenu(ctx context.Context, service Service, menu projectMenuMode) (bool, error) {
+func (r *runner) currentProjectMenu(ctx context.Context, service Service) (bool, error) {
 	project, found, err := service.ResolveCurrentProject(ctx)
 	if err != nil || !found {
 		return false, err
 	}
-	return true, r.runProjectMenu(ctx, service, project, menu)
+	return true, r.runProjectMenu(ctx, service, project, true)
 }
 
 // chooseProjectToOpen starts at the catalog even when invoked from a project window.
-func (r *runner) chooseProjectToOpen(ctx context.Context, service Service, openDefault bool) error {
-	selection, err := r.selectProject(ctx, service, "open project", openDefault)
-	if err != nil || selection == nil {
+func (r *runner) chooseProjectToOpen(ctx context.Context, service Service) error {
+	projects, err := service.ListProjects(ctx)
+	if err != nil {
 		return err
 	}
-	if !openDefault {
-		return r.runProjectMenu(ctx, service, selection.Project, terminalActionsFirst)
+	project, err := r.options.SelectProject(ctx, "open project", projects, r.options.Stdin, r.options.Stdout)
+	if err != nil {
+		return domain.NewError(domain.CodeOf(err), "cli.project", "select project", err)
 	}
-	if selection.ShowActions {
-		return r.runProjectMenu(ctx, service, selection.Project, defaultOpenerFirst)
+	if project == nil {
+		return nil
 	}
-	return r.openInSession(ctx, service, selection.Project, r.defaultProfile())
+	return r.runProjectMenu(ctx, service, *project, false)
 }
 
 func (r *runner) openInSession(ctx context.Context, service Service, project domain.Project, profile string) error {
@@ -204,43 +190,18 @@ func (r *runner) sessionOpenerActions() []tui.Action {
 	return actions
 }
 
-func (r *runner) selectProject(ctx context.Context, service Service, title string, allowActions bool) (*tui.ProjectSelection, error) {
-	projects, err := service.ListProjects(ctx)
-	if err != nil {
-		return nil, err
-	}
-	selection, err := r.options.SelectProject(ctx, title, projects, allowActions, r.options.Stdin, r.options.Stdout)
-	if err != nil {
-		return nil, domain.NewError(domain.CodeOf(err), "cli.project", "select project", err)
-	}
-	return selection, nil
-}
-
-func (r *runner) chooseAnotherProject(ctx context.Context, service Service) error {
-	selection, err := r.selectProject(ctx, service, "choose project", false)
-	if err != nil || selection == nil {
-		return err
-	}
-	return r.runProjectMenu(ctx, service, selection.Project, projectActionsOnly)
-}
-
-func (r *runner) runProjectMenu(ctx context.Context, service Service, project domain.Project, menu projectMenuMode) error {
-	// Inside Herdr the workspace is the project, so a shell in this terminal and
-	// openers that cross into tmux or another application are not offered. A Rex
-	// session is an ordinary terminal, so it keeps the full menu.
-	inHerdr := r.options.LookupEnv("HERDR_WORKSPACE_ID") != ""
-	actions := []tui.Action{{Name: "nvim", ID: actionpolicy.NvimID}}
-	if !inHerdr {
-		actions = append(actions, tui.Action{Name: "cd-here", ID: actionpolicy.ShellID})
-	}
-	if r.config.Actions.GUIEditors && !inHerdr {
+// runProjectMenu offers project openers only when current is false. The current
+// project is already open, so its menu offers switching projects instead.
+func (r *runner) runProjectMenu(ctx context.Context, service Service, project domain.Project, current bool) error {
+	actions := []tui.Action{{Name: "nvim", ID: actionpolicy.NvimID}, {Name: "cd-here", ID: actionpolicy.ShellID}}
+	if r.config.Actions.GUIEditors {
 		actions = append(actions, tui.Action{Name: "vs-code", ID: actionpolicy.CodeID})
 	}
 	if project.GitState != domain.GitStateNotRepository {
 		actions = append(actions, tui.Action{Name: pullRequestsID, ID: pullRequestsID}, tui.Action{Name: issuesID, ID: issuesID},
 			tui.Action{Name: ciID, ID: ciID, Search: "ci runs workflows actions pipelines"})
 	}
-	if menu == currentProjectActions || menu == currentProjectPicker {
+	if current {
 		actions = append(actions, tui.Action{Name: "choose-another-project", ID: chooseAnotherProjectID})
 	}
 	for index, command := range r.config.CustomCommands {
@@ -253,17 +214,11 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		}
 		actions = append(actions, tui.Action{Name: name, ID: command.Name, Custom: true})
 	}
-	includeOpeners := !inHerdr && (menu == terminalActionsFirst || menu == defaultOpenerFirst)
-	if includeOpeners {
+	if !current {
 		for index := range actions {
 			actions[index].Description = "runs in this terminal"
 		}
-		openers := r.sessionOpenerActions()
-		if menu == defaultOpenerFirst {
-			actions = append(openers, actions...)
-		} else {
-			actions = append(actions, openers...)
-		}
+		actions = append(actions, r.sessionOpenerActions()...)
 	}
 	chosen, err := r.options.SelectAction(ctx, "actions for "+project.Name, actions, r.options.Stdin, r.options.Stdout)
 	if err != nil {
@@ -275,10 +230,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 	if !chosen.Custom {
 		switch chosen.ID {
 		case chooseAnotherProjectID:
-			if menu == currentProjectPicker {
-				return r.chooseProjectToOpen(ctx, service, true)
-			}
-			return r.chooseAnotherProject(ctx, service)
+			return r.chooseProjectToOpen(ctx, service)
 		case pullRequestsID:
 			return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
 		case issuesID:
@@ -286,7 +238,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		case ciID:
 			return r.options.RunCITUI(ctx, project.Path)
 		}
-		if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && includeOpeners {
+		if profile, found := strings.CutPrefix(chosen.ID, openInSessionIDPrefix); found && !current {
 			return r.openInSession(ctx, service, project, profile)
 		}
 	}
@@ -918,11 +870,11 @@ func (r *runner) runProjects(ctx context.Context, args []string) error {
 		// and --popup in Rex, where the popup belongs to the tab it is over. A
 		// direct `op projects --select` still requests the catalog explicitly.
 		if !r.globals.noTarget && (popup || r.options.LookupEnv(tmux.PopupClientPIDEnv) != "") {
-			if handled, err := r.currentProjectMenu(ctx, service, currentProjectPicker); handled || err != nil {
+			if handled, err := r.currentProjectMenu(ctx, service); handled || err != nil {
 				return err
 			}
 		}
-		return r.chooseProjectToOpen(ctx, service, true)
+		return r.chooseProjectToOpen(ctx, service)
 	}
 	projects, err := service.ListProjects(ctx)
 	if err != nil {

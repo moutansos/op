@@ -139,7 +139,7 @@ Commands:
 
 | Command                                                                       | Behavior                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens the same action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
+| `op`                                                                          | Outside a project window, fuzzy-select a project, then choose an action that runs in this terminal or an opener that opens it in the managed session. Inside a tagged or matching project window, open that project's action selector instead. The selector includes `choose-another-project`, which opens an action menu for another project. Bound to tmux `prefix` + `O` in the managed session; see [Menu Popup](#menu-popup). |
 | `op dashboard`                                                                | Run the dashboard in the current terminal pane. Normally started by session reconciliation.                                                                                                 |
 | `op agents`                                                                   | List agents by status and switch to one. Bound to tmux `prefix` + `A`. See [Agents](#agents).                                                                                                |
 | `op pr [--directory DIR]`                                                     | View and merge the open pull requests of the checkout containing `DIR` (default: the working directory). Bound to tmux `prefix` + `R`. See [Pull Request Viewer](#pull-request-viewer).    |
@@ -182,16 +182,14 @@ Each item is labeled with where it runs.
 When plain `op` is run inside a project window, it first resolves the `@op-project-id` window tag,
 then falls back to an exact project/window-name match. It opens an in-process fuzzy selector for
 `nvim`, `cd-here`, optional `vs-code`, `pull-requests`, `issues`, `ci`, `choose-another-project`, and configured
-custom actions. Inside a Herdr workspace the same selector drops `cd-here`, `vs-code`, and the
-session openers: the workspace is already the project, and those actions would open a shell or
-leave Herdr for tmux or another application. A Herdr workspace is a single editor pane for the
-same reason; it does not get the preferred-shell pane a tmux project window has. Typing filters immediately; `up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and
-`esc`/`ctrl+c` cancels. The selector uses Bubble Tea/Bubbles, invokes no external `fzf`, and restores
+custom actions. The menus are the same in tmux, Herdr, and Rex. Typing filters immediately;
+`up`/`down` or `ctrl+p`/`ctrl+n` navigates, `enter` selects, and `esc`/`ctrl+c` cancels. The selector uses Bubble Tea/Bubbles, invokes no external `fzf`, and restores
 the terminal before starting the selected action. `choose-another-project` opens the project catalog
-and then the same action menu for the chosen project, so `nvim`, `cd-here`, optional `vs-code`,
-`pull-requests`, `issues`, `ci`, and custom commands run against that project instead of the current window. That second menu does not
-offer `choose-another-project` again. `--no-target` bypasses both targeted project actions and
-random-shell project selection, returning to the managed dashboard instead.
+and then an action menu for the chosen project; nothing runs until you pick from that menu. It has the
+same two groups as outside a project window, terminal actions and then project openers, and does not
+offer `choose-another-project` again.
+`--no-target` bypasses both targeted project actions and random-shell project selection, returning to
+the managed dashboard instead.
 
 `issues`, `ci`, and `pull-requests` open the project's [issue viewer](#issue-viewer),
 [CI runs](#ci-runs), and [pull request viewer](#pull-request-viewer) in the current terminal. These actions are omitted for
@@ -200,15 +198,11 @@ a repository.
 
 ### Menu Popup
 
-Press `prefix` + `P` (`ctrl+b P` with tmux's default prefix) in a project window to open that
-project's action menu directly. Select `choose-another-project` to return to the catalog, where
-`enter` switches projects and `tab` shows other openers and actions.
-
-On the dashboard or in an unmatched window, `prefix` + `P` opens the searchable project catalog.
-Type to filter, then press `enter` to open the highlighted project with the dashboard's default
-opener. With a tmux opener, `op` focuses the project window and closes the popup. Press `tab` to
-choose another opener or action, or `esc` to close. Run `op projects --select` directly from a
-terminal to start at the catalog, even in a project window.
+Press `prefix` + `P` (`ctrl+b P` with tmux's default prefix) to open the same menus as plain `op` in a
+popup: the project's action menu in a project window, or the project catalog and then the chosen
+project's action menu on the dashboard or in an unmatched window. With a tmux opener, `op` focuses the
+project window and closes the popup. Run `op projects --select` directly from a terminal to start at
+the catalog, even in a project window.
 
 Inside the managed session, press `prefix` + `O` (`ctrl+b O` with tmux's default prefix) to run
 plain `op` in a popup over the focused pane, starting in that pane's directory. In a project window
@@ -793,7 +787,8 @@ opener, or when no opener has the matching mode.
 - `mode: "tmux"` creates or selects a managed tmux project window. `command` runs in its main pane;
   the configured preferred-shell pane is still created below it. Windows are reused by project ID
   and opener ID, so the same project can have separate Neovim and opencode windows.
-- `mode: "herdr"` creates or selects a Herdr workspace with `command` in its pane.
+- `mode: "herdr"` creates or selects a Herdr workspace with `command` in its single pane; it does not
+  get the preferred-shell pane a tmux project window has.
 - `mode: "rex"` creates or selects a tab in the managed Rex session with `command` in its terminal.
   See [Rex](#rex).
 - `mode: "gui"` runs `command` in the project directory without creating or selecting a tmux
@@ -823,8 +818,8 @@ and selecting a Rex terminal on the dashboard reports an error.
 When `op` creates the session, its first tab, named `op`, runs the dashboard. When
 `tmux.defaultProfile` is a Rex opener, opening a project also brings that tab back if it was closed.
 Plain `op` in a Rex terminal shows the action menu of that tab's project, and
-`choose-another-project` there opens the catalog to switch projects. Background agent runs are not
-available in Rex.
+`choose-another-project` there opens the catalog and then the chosen project's action menu, as in
+tmux. Background agent runs are not available in Rex.
 
 Rex takes key bindings only from its configuration, so `op` cannot add them while it runs the way it
 does in tmux. Install them once instead:
