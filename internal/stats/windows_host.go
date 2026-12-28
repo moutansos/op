@@ -54,6 +54,7 @@ public static class OpSampler {
     }
     [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
     [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool GetDiskFreeSpaceEx(string directory, out ulong free, out ulong total, out ulong totalFree);
     [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
@@ -67,8 +68,14 @@ public static class OpSampler {
         var memory = new MemoryStatus();
         memory.Length = (uint)Marshal.SizeOf(typeof(MemoryStatus));
         GlobalMemoryStatusEx(ref memory);
+        // The system drive is the whole Windows volume, not the WSL filesystem.
+        ulong diskFree, diskTotal, diskTotalFree;
+        string disk = "";
+        if (GetDiskFreeSpaceEx(Environment.GetEnvironmentVariable("SystemDrive") + "\\", out diskFree, out diskTotal, out diskTotalFree)) {
+            disk = " diskTotal=" + diskTotal + " diskFree=" + diskFree;
+        }
         return "` + windowsStatsPrefix + `cpus=" + Environment.ProcessorCount + " idle=" + idle + " kernel=" + kernel + " user=" + user +
-            " memTotal=" + memory.TotalPhys + " memAvail=" + memory.AvailPhys + " uptimeMs=" + GetTickCount64();
+            " memTotal=" + memory.TotalPhys + " memAvail=" + memory.AvailPhys + disk + " uptimeMs=" + GetTickCount64();
     }
 
     class Identity { public string Tmux; public string Pane; }
@@ -202,10 +209,12 @@ type windowsHostProcess interface {
 }
 
 type windowsCounters struct {
-	cpus               int
-	idle, kernel, user int64
-	memTotal, memAvail uint64
-	uptimeMilliseconds uint64
+	cpus                int
+	idle, kernel, user  int64
+	memTotal, memAvail  uint64
+	diskTotal, diskFree uint64
+	diskReported        bool
+	uptimeMilliseconds  uint64
 }
 
 func parseWindowsCounters(line string) (windowsCounters, error) {
@@ -250,6 +259,11 @@ func parseWindowsCounters(line string) (windowsCounters, error) {
 	counters.user = signed("user")
 	counters.memTotal = unsigned("memTotal")
 	counters.memAvail = unsigned("memAvail")
+	if _, ok := values["diskTotal"]; ok {
+		counters.diskTotal = unsigned("diskTotal")
+		counters.diskFree = unsigned("diskFree")
+		counters.diskReported = err == nil
+	}
 	counters.uptimeMilliseconds = unsigned("uptimeMs")
 	if err != nil {
 		return windowsCounters{}, err
@@ -446,6 +460,10 @@ func (s *windowsHostSampler) recordLocked(counters windowsCounters, processes []
 	}
 	if counters.memAvail <= counters.memTotal {
 		stats.MemoryUsed = counters.memTotal - counters.memAvail
+	}
+	if counters.diskReported && counters.diskFree <= counters.diskTotal {
+		stats.DiskTotal = counters.diskTotal
+		stats.DiskUsed = counters.diskTotal - counters.diskFree
 	}
 	if previous := s.previous; previous != nil {
 		idle := counters.idle - previous.idle

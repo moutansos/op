@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -97,6 +98,72 @@ func TestSamplingRetainsFailuresAndRemovesOnSuccess(t *testing.T) {
 	}
 	if s.Revision <= 1 {
 		t.Fatal("revision did not advance")
+	}
+}
+
+func TestWSLPublishesTheWindowsMachineAsHost(t *testing.T) {
+	f := &fakeService{}
+	f.stats.Host = domain.HostStats{CPUPercent: 3.2, MemoryUsed: 1 << 30, MemoryTotal: 15 << 30, DiskUsed: 4 << 30, DiskTotal: 250 << 30, LoadAverage: [3]float64{0.7, 0.8, 0.9}}
+	f.stats.WindowsHost = &domain.WindowsHostStats{Ready: true, CPUPercent: 19, CPUAvailable: true, MemoryUsed: 30 << 30, MemoryTotal: 64 << 30, DiskUsed: 400 << 30, DiskTotal: 1 << 40}
+	x := tracker(t, f, Options{})
+	x.sample(context.Background())
+	s := x.Snapshot()
+	if s.Host.Data.MemoryTotal != 64<<30 || s.Host.Data.CPUPercent != 19 || s.Host.Data.DiskTotal != 1<<40 || s.Host.Data.LoadAverage != ([3]float64{}) {
+		t.Fatalf("published host = %+v, want the Windows machine", s.Host.Data)
+	}
+	if s.WSL == nil || s.WSL.Data.MemoryTotal != 15<<30 || s.WSL.Data.LoadAverage != f.stats.Host.LoadAverage {
+		t.Fatalf("published WSL = %+v, want the virtual machine", s.WSL)
+	}
+	s.WSL.Data.MemoryUsed = 1
+	if again := x.Snapshot().WSL.Data.MemoryUsed; again != 1<<30 {
+		t.Fatalf("WSL snapshot aliases tracker state: %d", again)
+	}
+
+	// The first Windows reading has no CPU delta, so it must not publish 0%.
+	f.stats.Host.CPUPercent = 4
+	f.stats.WindowsHost.CPUAvailable = false
+	f.stats.WindowsHost.CPUPercent = 0
+	x.sample(context.Background())
+	if got := x.Snapshot().Host.Data.CPUPercent; got != 19 {
+		t.Fatalf("first Windows CPU = %v, want the previous 19", got)
+	}
+	f.stats.WindowsHost.CPUAvailable = true
+	f.stats.WindowsHost.CPUPercent = 22
+	x.sample(context.Background())
+	if got := x.Snapshot().Host.Data.CPUPercent; got != 22 {
+		t.Fatalf("second Windows CPU = %v, want 22", got)
+	}
+
+	// PowerShell reports its own failure inside a successful stats sample.
+	// The machine stays, but it must be marked failed immediately, while the
+	// virtual machine keeps updating.
+	f.stats.Host.MemoryUsed = 2 << 30
+	f.stats.WindowsHost = &domain.WindowsHostStats{Error: "powershell.exe was not found"}
+	x.sample(context.Background())
+	s = x.Snapshot()
+	if s.Host.Data.MemoryTotal != 64<<30 || !s.Host.Stale || !strings.Contains(s.Host.Error, "powershell.exe") {
+		t.Fatalf("failed Windows sample = %+v", s.Host)
+	}
+	if s.WSL == nil || s.WSL.Stale || s.WSL.Data.MemoryUsed != 2<<30 {
+		t.Fatalf("virtual machine during Windows failure = %+v", s.WSL)
+	}
+
+	// A failed stats call returns no snapshot. It must not drop wsl, which
+	// would make the machine look like native Linux.
+	f.statsErr = errors.New("stats offline")
+	x.sample(context.Background())
+	s = x.Snapshot()
+	if !s.Host.Stale || s.Host.Data.MemoryTotal != 64<<30 || s.WSL == nil || !s.WSL.Stale || s.WSL.Data.MemoryTotal != 15<<30 {
+		t.Fatalf("stats failure = host %+v wsl %+v", s.Host, s.WSL)
+	}
+	f.statsErr = nil
+
+	// Native Linux has no Windows reading, so host stays the sampled machine.
+	f.stats.WindowsHost = nil
+	f.stats.Host.MemoryTotal = 32 << 30
+	x.sample(context.Background())
+	if s := x.Snapshot(); s.WSL != nil || s.Host.Data.MemoryTotal != 32<<30 {
+		t.Fatalf("native host = %+v wsl %+v", s.Host.Data, s.WSL)
 	}
 }
 

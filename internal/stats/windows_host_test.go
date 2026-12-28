@@ -56,7 +56,7 @@ func (p *fakeWindowsProcess) exit(err error) {
 }
 
 func counterLine(idle, kernel, user int64) string {
-	return fmt.Sprintf("%scpus=20 idle=%d kernel=%d user=%d memTotal=34359738368 memAvail=8589934592 uptimeMs=90061000",
+	return fmt.Sprintf("%scpus=20 idle=%d kernel=%d user=%d memTotal=34359738368 memAvail=8589934592 diskTotal=1099511627776 diskFree=274877906944 uptimeMs=90061000",
 		windowsStatsPrefix, idle, kernel, user)
 }
 
@@ -75,9 +75,16 @@ func TestParseWindowsCounters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseWindowsCounters() error = %v", err)
 	}
-	want := windowsCounters{cpus: 20, idle: 1000, kernel: 3000, user: 500, memTotal: 32 << 30, memAvail: 8 << 30, uptimeMilliseconds: 90061000}
+	want := windowsCounters{cpus: 20, idle: 1000, kernel: 3000, user: 500, memTotal: 32 << 30, memAvail: 8 << 30, diskTotal: 1 << 40, diskFree: 256 << 30, diskReported: true, uptimeMilliseconds: 90061000}
 	if counters != want {
 		t.Fatalf("counters = %+v, want %+v", counters, want)
+	}
+	// Disk is optional: a line without it is still a valid host sample.
+	if counters, err := parseWindowsCounters(windowsStatsPrefix + "cpus=2 idle=1 kernel=2 user=3 memTotal=4 memAvail=1 uptimeMs=5"); err != nil || counters.diskReported || counters.diskTotal != 0 {
+		t.Fatalf("disk-less counters = %+v, %v", counters, err)
+	}
+	if _, err := parseWindowsCounters(windowsStatsPrefix + "cpus=2 idle=1 kernel=2 user=3 memTotal=4 memAvail=1 diskTotal=9 diskFree=x uptimeMs=5"); err == nil {
+		t.Fatal("parseWindowsCounters accepted a corrupt disk reading")
 	}
 	for _, line := range []string{"noise", windowsStatsPrefix + "cpus=20 idle=x", windowsStatsPrefix + "cpus=20"} {
 		if _, err := parseWindowsCounters(line); err == nil {
@@ -94,7 +101,7 @@ func TestWindowsSamplerComputesCPUFromConsecutiveSamples(t *testing.T) {
 	if !first.Ready || first.CPUAvailable || first.Error != "" {
 		t.Fatalf("first sample = %+v, want ready without CPU", first)
 	}
-	if first.LogicalCPUs != 20 || first.MemoryTotal != 32<<30 || first.MemoryUsed != 24<<30 || first.UptimeSeconds != 90061 {
+	if first.LogicalCPUs != 20 || first.MemoryTotal != 32<<30 || first.MemoryUsed != 24<<30 || first.DiskTotal != 1<<40 || first.DiskUsed != 768<<30 || first.UptimeSeconds != 90061 {
 		t.Fatalf("first sample = %+v", first)
 	}
 	second := sampler.Sample(context.Background()).Stats

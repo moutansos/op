@@ -225,8 +225,72 @@ func (t *Tracker) sample(ctx context.Context) {
 		}
 	}
 	update(&t.snapshot.Agents, t.snapshot.Agents.Data, ae, now)
-	update(&t.snapshot.Host, stats.Host, se, now)
+	publishHostLocked(t, stats, se, now)
 	t.publishLocked(now)
+}
+
+// publishHostLocked reports the machine a parent should display. On native
+// Linux that is the sampled host. Under WSL the sampled host is only the
+// virtual machine, so a ready Windows reading replaces it and the virtual
+// machine moves to WSL. Until Windows answers, the virtual machine stays in
+// Host rather than publishing zeros.
+func publishHostLocked(t *Tracker, stats domain.StatsSnapshot, err error, now time.Time) {
+	if err != nil {
+		// The collector returns no snapshot on failure, so WindowsHost being
+		// nil here does not mean the machine stopped being WSL.
+		update(&t.snapshot.Host, stats.Host, err, now)
+		if t.snapshot.WSL != nil {
+			update(t.snapshot.WSL, t.snapshot.WSL.Data, err, now)
+		}
+		return
+	}
+	host := stats.Host
+	var wsl *domain.HostStats
+	if windows := stats.WindowsHost; windows != nil && windows.Ready {
+		vm := host
+		wsl = &vm
+		host = windowsMachine(*windows, t.snapshot.Host.Data.CPUPercent)
+	} else if windows != nil && t.snapshot.WSL != nil {
+		// PowerShell reports its own failure with a successful stats sample.
+		// Keep the last Windows machine, but say so now instead of leaving it
+		// looking live until the staleness timeout. The virtual machine sample
+		// still succeeded.
+		reason := errors.New(windows.Error)
+		if windows.Error == "" {
+			reason = errors.New("Windows host stats are not ready")
+		}
+		update(&t.snapshot.Host, t.snapshot.Host.Data, reason, now)
+		update(t.snapshot.WSL, host, nil, now)
+		return
+	}
+	update(&t.snapshot.Host, host, nil, now)
+	switch {
+	case wsl != nil:
+		section := t.snapshot.Host
+		section.Data = *wsl
+		t.snapshot.WSL = &section
+	case stats.WindowsHost == nil:
+		t.snapshot.WSL = nil
+	}
+}
+
+// windowsMachine is the Windows reading in the host section's shape. The first
+// reading has no CPU delta, so it keeps the previous percentage instead of
+// publishing zero. Windows has no load average.
+func windowsMachine(windows domain.WindowsHostStats, previousCPU float64) domain.HostStats {
+	cpu := previousCPU
+	if windows.CPUAvailable {
+		cpu = windows.CPUPercent
+	}
+	return domain.HostStats{
+		GPUs:          windows.GPUs,
+		CPUPercent:    cpu,
+		MemoryUsed:    windows.MemoryUsed,
+		MemoryTotal:   windows.MemoryTotal,
+		DiskUsed:      windows.DiskUsed,
+		DiskTotal:     windows.DiskTotal,
+		UptimeSeconds: windows.UptimeSeconds,
+	}
 }
 
 // Observe consumes native activity independently of notification delivery.
@@ -349,6 +413,10 @@ func (t *Tracker) refreshLocked(now time.Time) {
 	freshness(&t.snapshot.Agents, now, t.options.StaleAfter)
 	freshness(&t.snapshot.Host, now, t.options.StaleAfter)
 	t.snapshot.Host.Data.GPUs = domain.FreshGPUs(t.snapshot.Host.Data.GPUs, now)
+	if t.snapshot.WSL != nil {
+		freshness(t.snapshot.WSL, now, t.options.StaleAfter)
+		t.snapshot.WSL.Data.GPUs = domain.FreshGPUs(t.snapshot.WSL.Data.GPUs, now)
+	}
 	agents := make([]Agent, 0, len(t.paneAgents)+len(t.native))
 	for _, a := range t.paneAgents {
 		a.Stale = t.snapshot.Agents.Stale
@@ -393,6 +461,11 @@ func (t *Tracker) Snapshot() Snapshot {
 	t.refreshLocked(time.Now())
 	copy := t.snapshot
 	copy.Host.Data.GPUs = domain.CloneGPUs(copy.Host.Data.GPUs)
+	if copy.WSL != nil {
+		wsl := *copy.WSL
+		wsl.Data.GPUs = domain.CloneGPUs(wsl.Data.GPUs)
+		copy.WSL = &wsl
+	}
 	copy.Projects.Data = append([]Project{}, copy.Projects.Data...)
 	for i := range copy.Projects.Data {
 		copy.Projects.Data[i].Tags = append([]string(nil), copy.Projects.Data[i].Tags...)
