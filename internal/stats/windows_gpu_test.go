@@ -69,6 +69,35 @@ func TestWindowsGPUCountersByAdapterAndEngine(t *testing.T) {
 	}
 }
 
+func TestWindowsGPULinkedCardsSurvivePartialCounters(t *testing.T) {
+	const adapters = `{"Adapters":[{"Luid":"0x00000000_0x000000ef","Dedicated":2000}]}`
+	proc := newFakeWindowsProcess(
+		`{"Adapters":[{"Luid":"0x00000000_0x000000ef","Dedicated":2000}],"Memory":[{"Name":"luid_0x00000000_0x000000ef_phys_0","Shared":11},{"Name":"luid_0x00000000_0x000000ef_phys_1","Shared":12}]}`,
+		`{"Engines":[{"Name":"pid_1_luid_0x00000000_0x000000ef_phys_1_eng_0_engtype_3D","Running":0,"Timestamp":100}]}`+"\n"+
+			`{"Engines":[{"Name":"pid_2_luid_0x00000000_0x000000ef_phys_1_eng_0_engtype_3D","Running":0,"Timestamp":100}]}`+"\n"+adapters,
+		adapters, `{"Adapters":[]}`, adapters,
+	)
+	p := windowsGPUProbe{start: func() (windowsHostProcess, error) { return proc, nil }, timeout: time.Second}
+	initial := p.collect()
+	for i := range 2 {
+		cards := p.collect()
+		if len(cards) != 2 || cards[0].DeviceID != initial[0].DeviceID || cards[1].DeviceID != initial[1].DeviceID {
+			t.Fatalf("changed linked identities: %+v", cards)
+		}
+		for _, g := range cards {
+			if g.SharedMemoryUsed != nil || g.DedicatedMemoryTotal != nil || g.SharedMemoryTotal != nil {
+				t.Fatalf("stale usage or duplicated capacity: %+v", g)
+			}
+		}
+		if i == 0 && len(p.previous) != 2 {
+			t.Fatalf("lost engine batch: %+v", p.previous)
+		}
+	}
+	if len(p.collect()) != 0 || len(p.collect()) != 1 {
+		t.Fatal("retained linked indices after DXGI removal")
+	}
+}
+
 func TestWindowsGPUProbeFailures(t *testing.T) {
 	for _, mode := range []string{"disabled", "timeout", "malformed", "exited"} {
 		t.Run(mode, func(t *testing.T) {

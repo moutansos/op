@@ -50,7 +50,8 @@ public static class OpDXGI {
                     result.Add(new Adapter {
                         Luid = String.Format("0x{0:x8}_0x{1:x8}", d.HighPart, d.LowPart),
                         Vendor = d.VendorId, Model = d.Description.Trim(),
-                        Dedicated = d.DedicatedVideoMemory.ToUInt64(), Shared = d.SharedSystemMemory.ToUInt64()
+                        Dedicated = d.DedicatedVideoMemory.ToUInt64() + d.DedicatedSystemMemory.ToUInt64(),
+                        Shared = d.SharedSystemMemory.ToUInt64()
                     });
                 } finally { Marshal.Release(adapter); }
             }
@@ -69,11 +70,22 @@ while ($null -ne [Console]::In.ReadLine()) {
             @{ Name = $m.Name; Dedicated = $m.DedicatedUsage; Shared = $m.SharedUsage }
         })
     } catch { }
+    $engines = @()
     try {
-        $sample.Engines = @(foreach ($e in Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUEngine) {
+        $engines = @(foreach ($e in Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUEngine) {
             @{ Name = $e.Name; Running = $e.RunningTime; Timestamp = $e.Timestamp_Sys100NS }
         })
     } catch { }
+    # Keep each JSON line below the interop scanner's 1 MiB limit. Drop
+    # excessive engine sets as a unit so a partial sum never looks idle.
+    # The adapter record always terminates the response.
+    if ($engines.Count -le 32768) {
+        for ($i = 0; $i -lt $engines.Count; $i += 1024) {
+            $last = [Math]::Min($i + 1024, $engines.Count) - 1
+            $batch = @{ Engines = $engines[$i..$last] }
+            [Console]::Out.WriteLine((ConvertTo-Json -InputObject $batch -Depth 3 -Compress))
+        }
+    }
     [Console]::Out.WriteLine((ConvertTo-Json -InputObject $sample -Depth 3 -Compress))
     [Console]::Out.Flush()
 }

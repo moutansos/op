@@ -25,6 +25,7 @@ type windowsGPUProbe struct {
 	process   windowsHostProcess
 	nextStart time.Time
 	previous  map[string]windowsEngine
+	indices   map[string][]string
 }
 
 func (p *windowsGPUProbe) collect() []domain.GPUStats {
@@ -42,19 +43,35 @@ func (p *windowsGPUProbe) collect() []domain.GPUStats {
 	if p.process.Request() == nil {
 		timer := time.NewTimer(p.timeout)
 		defer timer.Stop()
-		select {
-		case line, ok := <-p.process.Lines():
-			var sample windowsGPUSample
-			if ok && json.Unmarshal([]byte(line), &sample) == nil && sample.Adapters != nil {
-				return p.readings(sample, time.Now())
-			}
-		case <-timer.C:
+		if sample, ok := readWindowsGPUSample(p.process.Lines(), timer.C); ok {
+			return p.readings(sample, time.Now())
 		}
 	}
 	p.process.Close()
 	p.process, p.previous = nil, nil
 	p.nextStart = time.Now().Add(windowsStatsRetryAfter)
 	return nil
+}
+
+// One deadline covers all engine batches and the final adapter record.
+func readWindowsGPUSample(lines <-chan string, timeout <-chan time.Time) (windowsGPUSample, bool) {
+	var engines []windowsEngine
+	for {
+		select {
+		case line, ok := <-lines:
+			var part windowsGPUSample
+			if !ok || json.Unmarshal([]byte(line), &part) != nil || len(engines)+len(part.Engines) > 32768 {
+				return windowsGPUSample{}, false
+			}
+			engines = append(engines, part.Engines...)
+			if part.Adapters != nil {
+				part.Engines = engines
+				return part, true
+			}
+		case <-timeout:
+			return windowsGPUSample{}, false
+		}
+	}
 }
 
 type windowsGPUSample struct {
@@ -129,13 +146,25 @@ func (p *windowsGPUProbe) readings(sample windowsGPUSample, now time.Time) []dom
 	// DXGI is authoritative for hardware identity. Ignore orphan counters
 	// and still show adapters whose counters are missing or warming up.
 	var result []domain.GPUStats
+	indices := make(map[string][]string, len(sample.Adapters))
 	for _, a := range sample.Adapters {
 		luid := strings.ToLower(a.LUID)
-		if len(byLUID[luid]) == 0 {
+		// A linked adapter can temporarily lose some or all counter
+		// instances. Retain its indices (never the readings) until DXGI
+		// stops listing this LUID.
+		for _, index := range p.indices[luid] {
+			card(luid, index)
+		}
+		known := len(byLUID[luid]) != 0
+		if !known {
 			card(luid, "0")
 		}
 		cards := byLUID[luid]
-		for _, index := range slices.Sorted(maps.Keys(cards)) {
+		ordered := slices.Sorted(maps.Keys(cards))
+		if known {
+			indices[luid] = ordered
+		}
+		for _, index := range ordered {
 			g := cards[index]
 			g.Model = a.Model
 			g.Vendor = map[uint32]string{0x1002: "AMD", 0x8086: "Intel", 0x10de: "NVIDIA"}[a.Vendor]
@@ -150,5 +179,6 @@ func (p *windowsGPUProbe) readings(sample windowsGPUSample, now time.Time) []dom
 			result = append(result, *g)
 		}
 	}
+	p.indices = indices
 	return result
 }

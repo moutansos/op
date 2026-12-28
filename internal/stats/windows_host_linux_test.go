@@ -24,6 +24,7 @@ func TestIntegrationWindowsGPUsUnderWSL(t *testing.T) {
 			probe.process.Close()
 		}
 	}()
+	var utilization, memory bool
 	for i := range 3 {
 		if i != 0 {
 			time.Sleep(time.Second)
@@ -38,10 +39,15 @@ func TestIntegrationWindowsGPUsUnderWSL(t *testing.T) {
 		}
 		t.Logf("Windows GPUs: %s", data)
 		for _, card := range cards {
+			utilization = utilization || card.UtilizationPercent != nil
+			memory = memory || (card.DedicatedMemoryUsed != nil && card.SharedMemoryUsed != nil)
 			if card.Model == "" || card.DeviceID == "" || card.CapturedAt.IsZero() || (i == 0 && card.UtilizationPercent != nil) {
 				t.Fatalf("invalid adapter: %+v", card)
 			}
 		}
+	}
+	if !utilization || !memory {
+		t.Fatalf("expected WDDM counters after warmup: utilization=%t memory=%t", utilization, memory)
 	}
 }
 
