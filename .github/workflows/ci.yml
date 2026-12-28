@@ -8,6 +8,28 @@ permissions:
   contents: read
 
 jobs:
+  windows-gpu:
+    name: Windows GPU sampler
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise DXGI and the PowerShell request loop
+        shell: pwsh
+        run: |
+          $samples = @('first', 'next') | powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File internal/stats/windows_gpu.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'PowerShell failed' }
+          $count = 0
+          foreach ($line in $samples) {
+            # A hosted VM may have only software adapters.
+            $sample = $line | ConvertFrom-Json
+            if ($sample.Adapters -is [array]) { $count++ }
+          }
+          if ($count -ne 2) { throw 'Expected two DXGI adapter lists' }
+      - name: Check Windows PowerShell counter fields and large batches
+        shell: powershell
+        run: ./internal/stats/windows_gpu_test.ps1
+
   quality:
     name: Format, vet, and unit tests
     runs-on: ubuntu-latest

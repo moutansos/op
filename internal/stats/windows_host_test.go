@@ -263,8 +263,10 @@ func TestWindowsProcessTreeOrdersByParentAndRejectsReusedParentPIDs(t *testing.T
 
 func TestEncodedSamplerFitsWindowsCommandLine(t *testing.T) {
 	// CreateProcess limits the whole command line to 32,767 characters.
-	if length := len(encodePowerShellCommand(windowsHostScript)); length > 30000 {
-		t.Fatalf("encoded sampler is %d characters", length)
+	for name, script := range map[string]string{"host": windowsHostScript, "GPU": windowsGPUScript} {
+		if length := len(encodePowerShellCommand(script)); length > 30000 {
+			t.Fatalf("encoded %s sampler is %d characters", name, length)
+		}
 	}
 	if !strings.Contains(windowsHostScript, `"op-windows-proc v1\t"`) || windowsProcessPrefix != "op-windows-proc v1\t" {
 		t.Fatal("script and parser disagree on the process line prefix")

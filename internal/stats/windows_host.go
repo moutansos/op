@@ -574,10 +574,10 @@ type execWindowsHostProcess struct {
 	once    sync.Once
 }
 
-func startPowerShellSampler(powershell string) (windowsHostProcess, error) {
+func startPowerShellSampler(powershell, script string) (windowsHostProcess, error) {
 	command := exec.Command(powershell,
 		"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-		"-EncodedCommand", encodePowerShellCommand(windowsHostScript))
+		"-EncodedCommand", encodePowerShellCommand(script))
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
