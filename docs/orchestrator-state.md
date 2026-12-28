@@ -142,8 +142,12 @@ time), retain its last state as stale, and avoid treating it as an empty catalog
   is also published as `wsl` with the same section shape. Until that first
   Windows sample, `host` stays the virtual machine rather than publishing zeros,
   and `wsl` is absent. `host.loadAverage` is zero while it describes Windows;
-  the virtual machine's load average stays on `wsl`. A later Windows failure
-  keeps the last Windows `host` and the last `wsl` section.
+  the virtual machine's load average stays on `wsl`. The first Windows reading
+  has no CPU delta yet, so `host.cpuPercent` keeps its previous value until the
+  next one. A later Windows failure keeps the last Windows numbers in `host` but
+  marks that section failed immediately, while `wsl` keeps updating from the
+  virtual machine. A failed stats sample marks both sections stale and keeps
+  `wsl`; only a successful native Linux sample removes it.
 
 ## Command bus
 

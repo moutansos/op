@@ -939,7 +939,10 @@ Linux the sampled host, and under WSL the Windows counters once they are ready. 
 Windows sample arrives, `host` stays the virtual machine rather than publishing zeros. While Windows
 counters are ready the virtual machine is also published as `wsl`, with the same shape as `host`.
 `host.loadAverage` is zero under WSL because Windows has no load average; the virtual machine's load
-average stays on `wsl`.
+average stays on `wsl`. The first Windows reading has no CPU delta, so `host` keeps its previous CPU
+until the next sample. If Windows sampling later fails, `host` keeps the last Windows numbers but is
+marked failed immediately, and `wsl` keeps updating. A failed stats sample marks both stale without
+removing `wsl`; only a successful native Linux sample does.
 
 Windows programs started from a pane, such as `pwsh.exe`, `opencode.exe`, or Windows `nvim`, appear
 only as a small interop stub on the Linux side. Under WSL the sampler also finds every Windows
