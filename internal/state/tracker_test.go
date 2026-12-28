@@ -100,6 +100,41 @@ func TestSamplingRetainsFailuresAndRemovesOnSuccess(t *testing.T) {
 	}
 }
 
+func TestWSLPublishesTheWindowsMachineAsHost(t *testing.T) {
+	f := &fakeService{}
+	f.stats.Host = domain.HostStats{CPUPercent: 3.2, MemoryUsed: 1 << 30, MemoryTotal: 15 << 30, DiskUsed: 4 << 30, DiskTotal: 250 << 30, LoadAverage: [3]float64{0.7, 0.8, 0.9}}
+	f.stats.WindowsHost = &domain.WindowsHostStats{Ready: true, CPUPercent: 19, CPUAvailable: true, MemoryUsed: 30 << 30, MemoryTotal: 64 << 30, DiskUsed: 400 << 30, DiskTotal: 1 << 40}
+	x := tracker(t, f, Options{})
+	x.sample(context.Background())
+	s := x.Snapshot()
+	if s.Host.Data.MemoryTotal != 64<<30 || s.Host.Data.CPUPercent != 19 || s.Host.Data.DiskTotal != 1<<40 || s.Host.Data.LoadAverage != ([3]float64{}) {
+		t.Fatalf("published host = %+v, want the Windows machine", s.Host.Data)
+	}
+	if s.WSL == nil || s.WSL.Data.MemoryTotal != 15<<30 || s.WSL.Data.LoadAverage != f.stats.Host.LoadAverage {
+		t.Fatalf("published WSL = %+v, want the virtual machine", s.WSL)
+	}
+	s.WSL.Data.MemoryUsed = 1
+	if again := x.Snapshot().WSL.Data.MemoryUsed; again != 1<<30 {
+		t.Fatalf("WSL snapshot aliases tracker state: %d", again)
+	}
+
+	// A failed Windows sample must not replace the machine with zeros.
+	f.stats.WindowsHost = &domain.WindowsHostStats{Error: "powershell.exe was not found"}
+	x.sample(context.Background())
+	s = x.Snapshot()
+	if s.Host.Data.MemoryTotal != 64<<30 || s.WSL == nil {
+		t.Fatalf("failed Windows sample replaced the machine: host %+v wsl %+v", s.Host.Data, s.WSL)
+	}
+
+	// Native Linux has no Windows reading, so host stays the sampled machine.
+	f.stats.WindowsHost = nil
+	f.stats.Host.MemoryTotal = 32 << 30
+	x.sample(context.Background())
+	if s := x.Snapshot(); s.WSL != nil || s.Host.Data.MemoryTotal != 32<<30 {
+		t.Fatalf("native host = %+v wsl %+v", s.Host.Data, s.WSL)
+	}
+}
+
 func TestExpiredGPUsDuringHostFailure(t *testing.T) {
 	f := &fakeService{}
 	f.stats.Host.MemoryTotal = 123

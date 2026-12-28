@@ -225,8 +225,45 @@ func (t *Tracker) sample(ctx context.Context) {
 		}
 	}
 	update(&t.snapshot.Agents, t.snapshot.Agents.Data, ae, now)
-	update(&t.snapshot.Host, stats.Host, se, now)
+	publishHostLocked(t, stats, se, now)
 	t.publishLocked(now)
+}
+
+// publishHostLocked reports the machine a parent should display. On native
+// Linux that is the sampled host. Under WSL the sampled host is only the
+// virtual machine, so a ready Windows reading replaces it and the virtual
+// machine moves to WSL. Until Windows answers, the virtual machine stays in
+// Host rather than publishing zeros.
+func publishHostLocked(t *Tracker, stats domain.StatsSnapshot, err error, now time.Time) {
+	host := stats.Host
+	var wsl *domain.HostStats
+	// Keep publishing the last Windows machine while a later sample fails,
+	// instead of falling back to the virtual machine.
+	if err == nil && stats.WindowsHost != nil && !stats.WindowsHost.Ready && t.snapshot.WSL != nil {
+		return
+	}
+	if windows := stats.WindowsHost; windows != nil && windows.Ready && err == nil {
+		vm := host
+		wsl = &vm
+		host = domain.HostStats{
+			GPUs:          windows.GPUs,
+			CPUPercent:    windows.CPUPercent,
+			MemoryUsed:    windows.MemoryUsed,
+			MemoryTotal:   windows.MemoryTotal,
+			DiskUsed:      windows.DiskUsed,
+			DiskTotal:     windows.DiskTotal,
+			UptimeSeconds: windows.UptimeSeconds,
+		}
+	}
+	update(&t.snapshot.Host, host, err, now)
+	switch {
+	case wsl != nil:
+		section := t.snapshot.Host
+		section.Data = *wsl
+		t.snapshot.WSL = &section
+	case stats.WindowsHost == nil:
+		t.snapshot.WSL = nil
+	}
 }
 
 // Observe consumes native activity independently of notification delivery.
@@ -393,6 +430,11 @@ func (t *Tracker) Snapshot() Snapshot {
 	t.refreshLocked(time.Now())
 	copy := t.snapshot
 	copy.Host.Data.GPUs = domain.CloneGPUs(copy.Host.Data.GPUs)
+	if copy.WSL != nil {
+		wsl := *copy.WSL
+		wsl.Data.GPUs = domain.CloneGPUs(wsl.Data.GPUs)
+		copy.WSL = &wsl
+	}
 	copy.Projects.Data = append([]Project{}, copy.Projects.Data...)
 	for i := range copy.Projects.Data {
 		copy.Projects.Data[i].Tags = append([]string(nil), copy.Projects.Data[i].Tags...)

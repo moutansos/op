@@ -929,9 +929,17 @@ Under WSL, the host figures describe the WSL virtual machine, so the panel shows
 instead: `Windows` for the whole machine and `WSL` for the virtual machine inside it, each with CPU,
 used/total memory, and uptime, plus the logical CPU count for Windows and the load average for WSL.
 Windows figures come from one long-lived `powershell.exe` started through WSL interop that reads
-system counters directly; it adds a few milliseconds per refresh and exits with the dashboard. If it
-cannot start, the Windows row shows why and retries every 30 seconds; the WSL row is unaffected.
-`GET /v1/stats` returns the same data as `windowsHost`.
+system counters directly, including the system drive's used and total bytes; it adds a few
+milliseconds per refresh and exits with the dashboard. If it cannot start, the Windows row shows why
+and retries every 30 seconds; the WSL row is unaffected. `GET /v1/stats` returns the same data as
+`windowsHost`, with `diskUsed` and `diskTotal` for that system drive.
+
+Parents such as muxplane read `host` from the state snapshot, which is the whole machine: on native
+Linux the sampled host, and under WSL the Windows counters once they are ready. Until that first
+Windows sample arrives, `host` stays the virtual machine rather than publishing zeros. While Windows
+counters are ready the virtual machine is also published as `wsl`, with the same shape as `host`.
+`host.loadAverage` is zero under WSL because Windows has no load average; the virtual machine's load
+average stays on `wsl`.
 
 Windows programs started from a pane, such as `pwsh.exe`, `opencode.exe`, or Windows `nvim`, appear
 only as a small interop stub on the Linux side. Under WSL the sampler also finds every Windows
@@ -1050,7 +1058,10 @@ conflicts.
 
 `GET /v1/stats` reports used and total bytes on the root filesystem (`/`) as
 `host.diskUsed` and `host.diskTotal`. A zero total means disk usage is unavailable.
-Under WSL this measures the Linux filesystem inside the distribution.
+Under WSL this measures the Linux filesystem inside the distribution; the Windows
+system drive is `windowsHost.diskUsed` and `windowsHost.diskTotal`. The state
+snapshot's `host` uses the Windows system drive instead, and keeps this root
+filesystem on `wsl`.
 
 On Linux, `host.gpus` lists physical GPUs by PCI address (`deviceId`), with
 `vendor`, `model` and an independent `capturedAt`. Each reading is optional:

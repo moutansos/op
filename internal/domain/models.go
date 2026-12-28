@@ -267,6 +267,8 @@ type HostStats struct {
 // WindowsHostStats describes the Windows machine hosting a WSL distribution.
 // CPU usage needs two samples, so CPUAvailable is false at first. Ready is
 // false until the first sample arrives; Error explains why sampling failed.
+// Disk is the system drive (the drive holding Windows); zero totals mean that
+// reading was unavailable.
 type WindowsHostStats struct {
 	GPUs          []GPUStats `json:"gpus,omitempty"`
 	Ready         bool       `json:"ready"`
@@ -276,6 +278,8 @@ type WindowsHostStats struct {
 	LogicalCPUs   int        `json:"logicalCpus"`
 	MemoryUsed    uint64     `json:"memoryUsed"`
 	MemoryTotal   uint64     `json:"memoryTotal"`
+	DiskUsed      uint64     `json:"diskUsed"`
+	DiskTotal     uint64     `json:"diskTotal"`
 	UptimeSeconds uint64     `json:"uptimeSeconds"`
 }
 

@@ -135,6 +135,15 @@ time), retain its last state as stale, and avoid treating it as an empty catalog
   authorizes removal. Disabled/unavailable detection is distinguished from an
   empty successful agent sample. Parents should also age timestamps if sampling
   stalls while HTTP remains reachable.
+- `host` is the whole machine a parent should display. On native Linux it is the
+  sampled Linux host, including its root filesystem. Under WSL the sampled host
+  is only the virtual machine, so once Windows counters are ready `host` becomes
+  the Windows machine (CPU, memory, and the system drive) and the virtual machine
+  is also published as `wsl` with the same section shape. Until that first
+  Windows sample, `host` stays the virtual machine rather than publishing zeros,
+  and `wsl` is absent. `host.loadAverage` is zero while it describes Windows;
+  the virtual machine's load average stays on `wsl`. A later Windows failure
+  keeps the last Windows `host` and the last `wsl` section.
 
 ## Command bus
 
