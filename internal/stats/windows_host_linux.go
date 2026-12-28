@@ -16,13 +16,17 @@ func newWindowsHostSource() windowsHostSource {
 	if err != nil || !strings.Contains(strings.ToLower(string(release)), "microsoft") {
 		return nil
 	}
-	return newWindowsHostSampler(func() (windowsHostProcess, error) {
+	return newWindowsHostSampler(windowsScriptStarter(windowsHostScript))
+}
+
+func windowsScriptStarter(script string) func() (windowsHostProcess, error) {
+	return func() (windowsHostProcess, error) {
 		powershell, err := findPowerShell()
 		if err != nil {
 			return nil, err
 		}
-		return startPowerShellSampler(powershell)
-	})
+		return startPowerShellSampler(powershell, script)
+	}
 }
 
 // findPowerShell prefers PATH, which WSL extends with Windows directories,

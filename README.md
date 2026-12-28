@@ -1066,6 +1066,15 @@ can limit coverage. NVIDIA counters require `nvidia-smi`; the two-second query
 is skipped if any NVIDIA card is suspended to avoid waking it. Suspended cards
 can still appear with their identity alone.
 
+Under WSL, `windowsHost.gpus` uses the same record for Windows hardware
+adapters. Prefer this list when present to avoid counting a GPU twice.
+`deviceId` pairs the DXGI adapter LUID (valid until reboot) with the physical
+index. A separate PowerShell worker reads WDDM GPU Adapter Memory and GPU
+Engine counters. Utilization is the busiest engine after summing processes;
+it needs two consecutive readings. DXGI capacities remain available without
+usage counters. These sources do not report temperature or power. If interop
+is disabled or the worker times out, Linux statistics remain available.
+
 Runtime API documentation:
 
 - OpenAPI JSON: `http://127.0.0.1:8787/openapi.json` or `/v1/openapi.json`.
