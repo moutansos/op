@@ -95,6 +95,9 @@ type runner struct {
 	config  config.Config
 	service Service
 	globals globalFlags
+	// logOutput receives background slog lines. Nil writes them to stderr.
+	// The dashboard sets it so those lines cannot paint over the TUI.
+	logOutput io.Writer
 }
 
 type globalFlags struct {

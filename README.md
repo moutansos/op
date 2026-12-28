@@ -233,7 +233,10 @@ dashboard status line, and in the API response's `warnings`.
 
 The dashboard contains Projects, System + Processes, Tmux, and Actions / Status sections. At least
 44 columns by 14 rows are required. Wide terminals use two columns, medium terminals stack the
-panels, and narrow or short terminals use tabs.
+panels, and narrow or short terminals use tabs. When the dashboard hosts the local API or a parent
+link, notification and server logs stay off the screen: warnings and errors go to `dashboard.log`
+in `$XDG_RUNTIME_DIR/op` (or `$XDG_CACHE_HOME/op/runtime` when the runtime directory is unset) so
+watcher output cannot overwrite the panels.
 
 Keys:
 
