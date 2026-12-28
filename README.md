@@ -1075,6 +1075,11 @@ it needs two consecutive readings. DXGI capacities remain available without
 usage counters. These sources do not report temperature or power. If interop
 is disabled or the worker times out, Linux statistics remain available.
 
+On a WSL host with a WDDM GPU, run `OP_WSL_GPU_INTEGRATION=1 go test -v
+./internal/stats -run TestIntegrationWindowsGPUsUnderWSL -count=1` at idle
+and under load. Compare the last two readings with Task Manager's Performance
+tab for each GPU, including dedicated and shared memory separately.
+
 Runtime API documentation:
 
 - OpenAPI JSON: `http://127.0.0.1:8787/openapi.json` or `/v1/openapi.json`.
