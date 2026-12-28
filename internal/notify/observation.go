@@ -48,7 +48,7 @@ func (n *Notifier) Observe(observation Observation) {
 		observation.Timestamp = time.Now()
 	}
 	if observation.Source == "" {
-		observation.Source = SourceOpenCode
+		observation.Source = SourceOpenCode2
 	}
 	if observation.Notification != nil {
 		copy := *observation.Notification
@@ -105,7 +105,7 @@ func observe(sender Sender, observation Observation) {
 
 func notificationObservation(notification Notification, coverage string) Observation {
 	if notification.Source == "" {
-		notification.Source = SourceOpenCode
+		notification.Source = SourceOpenCode2
 	}
 	if notification.Timestamp.IsZero() {
 		notification.Timestamp = time.Now()

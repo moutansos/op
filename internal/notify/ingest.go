@@ -147,7 +147,7 @@ func ParseNotifyBody(body map[string]any) (Notification, error) {
 		notification.SessionTitle = sessionID
 	}
 	switch source := stringField(body, "source"); source {
-	case string(SourceClaudeCode), string(SourceOpenCode), string(SourceOpenCode2), string(SourceGrokCode), string(SourceCodex), string(SourceCopilotCLI), string(SourceMuxplane):
+	case string(SourceClaudeCode), string(SourceOpenCode2), string(SourceGrokCode), string(SourceCodex), string(SourceCopilotCLI), string(SourceMuxplane):
 		notification.Source = Source(source)
 	}
 	if notification.Type == TypeQuota {

@@ -63,11 +63,12 @@ type Collector struct {
 	previousProcessCPU      map[processSampleKey]float64
 	previousProcessSampleAt time.Time
 
-	foreground foregroundResolver
-	detector   *agents.Detector
-	capturer   agents.Capturer
-	windows    windowsHostSource
-	gpus       gpuSampler
+	foreground  foregroundResolver
+	detector    *agents.Detector
+	capturer    agents.Capturer
+	windows     windowsHostSource
+	windowsGPUs gpuSampler
+	gpus        gpuSampler
 }
 
 // Options configures optional collector capabilities.
@@ -93,6 +94,8 @@ func NewCollector(options Options) *Collector {
 	collector.gpus.collect = newGPUCollector()
 	if source := newWindowsHostSource(); source != nil {
 		collector.windows = source
+		probe := &windowsGPUProbe{start: windowsScriptStarter(windowsGPUScript), timeout: 8 * time.Second}
+		collector.windowsGPUs.collect = probe.collect
 	}
 	return collector
 }
@@ -122,6 +125,7 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 
 	capturedAt := c.now()
 	c.gpus.start(capturedAt)
+	c.windowsGPUs.start(capturedAt)
 	host, err := c.collectHost(ctx)
 	if err != nil {
 		return domain.StatsSnapshot{}, err
@@ -148,6 +152,7 @@ func (c *Collector) Collect(ctx context.Context, tmux domain.TmuxSnapshot) (doma
 	if c.windows != nil {
 		sample := c.windows.Sample(ctx)
 		windowsHost = &sample.Stats
+		windowsHost.GPUs = c.windowsGPUs.latest(capturedAt)
 		windowsProcesses = groupWindowsProcesses(sample.Processes)
 	}
 

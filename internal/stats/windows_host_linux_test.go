@@ -4,6 +4,7 @@ package stats
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,43 @@ import (
 	"testing"
 	"time"
 )
+
+func TestIntegrationWindowsGPUsUnderWSL(t *testing.T) {
+	if os.Getenv("OP_WSL_GPU_INTEGRATION") != "1" {
+		t.Skip("set OP_WSL_GPU_INTEGRATION=1 on a WSL host with a WDDM GPU")
+	}
+	probe := windowsGPUProbe{start: windowsScriptStarter(windowsGPUScript), timeout: 8 * time.Second}
+	defer func() {
+		if probe.process != nil {
+			probe.process.Close()
+		}
+	}()
+	var utilization, memory bool
+	for i := range 3 {
+		if i != 0 {
+			time.Sleep(time.Second)
+		}
+		cards := probe.collect()
+		if len(cards) == 0 {
+			t.Fatal("expected a hardware adapter")
+		}
+		data, err := json.Marshal(cards)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("Windows GPUs: %s", data)
+		for _, card := range cards {
+			utilization = utilization || card.UtilizationPercent != nil
+			memory = memory || (card.DedicatedMemoryUsed != nil && card.SharedMemoryUsed != nil)
+			if card.Model == "" || card.DeviceID == "" || card.CapturedAt.IsZero() || (i == 0 && card.UtilizationPercent != nil) {
+				t.Fatalf("invalid adapter: %+v", card)
+			}
+		}
+	}
+	if !utilization || !memory {
+		t.Fatalf("expected WDDM counters after warmup: utilization=%t memory=%t", utilization, memory)
+	}
+}
 
 func TestIntegrationWindowsProcessesAreAttributedToTheirPane(t *testing.T) {
 	if os.Getenv("OP_WSL_INTEGRATION") != "1" {

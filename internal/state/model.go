@@ -68,6 +68,10 @@ type Snapshot struct {
 	Tmux       Section[[]Window]         `json:"tmux"`
 	Agents     Section[[]Agent]          `json:"agents"`
 	Host       Section[domain.HostStats] `json:"host"`
+	// WSL is the Linux virtual machine when op runs inside WSL. Host is then
+	// the Windows machine, so a parent can show the whole computer. It is
+	// omitted on native Linux, where Host already is the whole machine.
+	WSL *Section[domain.HostStats] `json:"wsl,omitempty"`
 }
 
 type Project struct {

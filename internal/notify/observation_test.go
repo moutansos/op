@@ -39,7 +39,7 @@ func TestNotifierObservesWithoutDelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 		o := receiveObservation(t, observations)
-		if o.Activity != domain.AgentActivityAwaitingInput || o.Source != SourceOpenCode || o.ProjectID != "native-id" || o.ProjectDirectory != directory || o.Coverage != CoverageNotificationOnly || o.Timestamp.IsZero() || o.Notification == nil || o.Notification.Hostname == "" {
+		if o.Activity != domain.AgentActivityAwaitingInput || o.Source != SourceOpenCode2 || o.ProjectID != "native-id" || o.ProjectDirectory != directory || o.Coverage != CoverageNotificationOnly || o.Timestamp.IsZero() || o.Notification == nil || o.Notification.Hostname == "" {
 			t.Fatalf("observation = %+v", o)
 		}
 	}
@@ -101,7 +101,7 @@ func TestV2LifecycleBridge(t *testing.T) {
 				t.Fatal("event not translated")
 			}
 			sender := &observationSender{}
-			m := newMonitor(nil, sender, "", time.Hour, SourceOpenCode2, nil)
+			m := newMonitor(nil, sender, "", time.Hour, nil)
 			m.handlePayload(context.Background(), directory, payload)
 			if len(sender.observations) != 1 || len(sender.notifications) != 0 {
 				t.Fatalf("sender = %+v", sender)
@@ -144,7 +144,7 @@ func (s *observationSender) Send(_ context.Context, n Notification) error {
 
 func TestMonitorObservesImmediateLifecycle(t *testing.T) {
 	sender := &observationSender{}
-	m := newMonitor(nil, sender, "", time.Hour, SourceOpenCode, nil)
+	m := newMonitor(nil, sender, "", time.Hour, nil)
 	defer func() {
 		for _, timer := range m.pending {
 			timer.Stop()
@@ -153,7 +153,7 @@ func TestMonitorObservesImmediateLifecycle(t *testing.T) {
 	for _, status := range []string{"idle", "busy", "idle", "busy"} {
 		m.handlePayload(context.Background(), "/repo", json.RawMessage(`{"type":"session.status","properties":{"sessionID":"s","status":{"type":"`+status+`"}}}`))
 	}
-	for _, kind := range []string{"question.replied", "question.rejected", "permission.replied", "permission.resolved"} {
+	for _, kind := range []string{"question.replied", "question.rejected", "permission.replied", "permission.rejected"} {
 		m.handlePayload(context.Background(), "/repo", json.RawMessage(`{"type":"`+kind+`","properties":{"sessionID":"s"}}`))
 	}
 	m.handlePayload(context.Background(), "/repo", json.RawMessage(`{"type":"session.deleted","properties":{"info":{"id":"s","projectID":"native-project","directory":"/native/repo"}}}`))
@@ -221,9 +221,9 @@ func TestResolutionPreservesOtherPendingRequests(t *testing.T) {
 	for _, kind := range []Type{TypeQuestion, TypePermission} {
 		t.Run(string(kind), func(t *testing.T) {
 			sender := &observationSender{}
-			m := newMonitor(nil, sender, "", time.Hour, SourceOpenCode, nil)
+			m := newMonitor(nil, sender, "", time.Hour, nil)
 			for _, id := range []string{"A", "B"} {
-				_ = m.sendAttention(context.Background(), id, Notification{Type: kind, Source: SourceOpenCode, SessionID: "s", Question: id, PermissionTitle: id, Timestamp: time.Now()})
+				_ = m.sendAttention(context.Background(), id, Notification{Type: kind, Source: SourceOpenCode2, SessionID: "s", Question: id, PermissionTitle: id, Timestamp: time.Now()})
 			}
 			m.handlePayload(context.Background(), "/repo", json.RawMessage(`{"type":"`+string(kind)+`.replied","properties":{"sessionID":"s","requestID":"A"}}`))
 			o := sender.observations[len(sender.observations)-1]

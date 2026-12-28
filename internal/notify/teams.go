@@ -54,7 +54,7 @@ func (p *teamsProvider) Send(ctx context.Context, notification Notification) err
 	}
 	source := notification.Source
 	if source == "" {
-		source = SourceOpenCode
+		source = SourceOpenCode2
 	}
 	if actions := teamsLinkActions(sessionCardLinks(notification, source, p.links)); len(actions) > 0 {
 		content["actions"] = actions

@@ -22,11 +22,12 @@ func (c Config) AgentDefinitions() []agents.Definition {
 	definitions := make([]agents.Definition, 0, len(c.Agents.Definitions))
 	for _, definition := range c.Agents.Definitions {
 		definitions = append(definitions, agents.Definition{
-			Name:             definition.Name,
-			Match:            definition.Match,
-			BusyPatterns:     definition.BusyPatterns,
-			PromptPatterns:   definition.PromptPatterns,
-			ApprovalPatterns: definition.ApprovalPatterns,
+			Name:               definition.Name,
+			Match:              definition.Match,
+			BusyPatterns:       definition.BusyPatterns,
+			PromptPatterns:     definition.PromptPatterns,
+			PermissionPatterns: definition.PermissionPatterns,
+			ApprovalPatterns:   definition.ApprovalPatterns,
 		})
 	}
 	return definitions
@@ -99,6 +100,8 @@ type AgentDefinition struct {
 	// PromptPatterns are regular expressions that appear when the agent is
 	// offering an input line.
 	PromptPatterns []string `json:"promptPatterns,omitempty"`
+	// PermissionPatterns match requests for access to a tool or resource.
+	PermissionPatterns []string `json:"permissionPatterns,omitempty"`
 	// ApprovalPatterns are regular expressions that appear when the agent is
 	// blocked on an explicit confirmation.
 	ApprovalPatterns []string `json:"approvalPatterns,omitempty"`
@@ -116,7 +119,6 @@ type NotificationsConfig struct {
 	Enabled           bool                         `json:"enabled"`
 	Debounce          Duration                     `json:"debounce"`
 	IgnoreDirectories []string                     `json:"ignoreDirectories"`
-	OpenCode          NotificationsOpenCodeConfig  `json:"opencode"`
 	OpenCode2         NotificationsOpenCode2Config `json:"opencode2"`
 	Ingest            NotificationsIngestConfig    `json:"ingest"`
 	Muxplane          NotificationsMuxplaneConfig  `json:"muxplane"`
@@ -130,14 +132,6 @@ type NotificationsConfig struct {
 type NotificationsMuxplaneConfig struct {
 	URL     string `json:"url"`
 	Machine string `json:"machine"`
-}
-
-// NotificationsOpenCodeConfig connects to an OpenCode 1 server's global SSE stream.
-type NotificationsOpenCodeConfig struct {
-	BaseURL        string `json:"baseUrl"`
-	DesktopBaseURL string `json:"desktopBaseUrl"`
-	Username       string `json:"username"`
-	Password       string `json:"password"`
 }
 
 // NotificationsOpenCode2Config connects to an OpenCode 2 background service.

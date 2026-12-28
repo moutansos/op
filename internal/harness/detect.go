@@ -29,7 +29,13 @@ const (
 var Launchable = []string{OpenCode, Claude, Codex}
 
 // detectOnly are agents op recognizes in tmux panes but does not start.
-var detectOnly = []string{"grok", "gemini", "aider", "copilot"}
+var detectOnly = []struct{ name, command string }{
+	{"grok", "grok"},
+	{"gemini", "gemini"},
+	{"aider", "aider"},
+	{"copilot", "copilot"},
+	{"antigravity", "agy"},
+}
 
 const (
 	ViaTmux            = "tmux"
@@ -239,11 +245,11 @@ func (d *Detector) detect(ctx context.Context) Inventory {
 		}
 		tools = append(tools, tool)
 	}
-	for _, name := range detectOnly {
-		tool := Tool{Name: name}
-		if found := candidates(dirs, name); len(found) > 0 {
+	for _, agent := range detectOnly {
+		tool := Tool{Name: agent.name}
+		if found := candidates(dirs, agent.command); len(found) > 0 {
 			tool.Installed, tool.Path = true, found[0]
-			tool.Detail = "op recognizes " + name + " in tmux panes but does not start runs of it"
+			tool.Detail = "op recognizes " + agent.name + " in tmux panes but does not start runs of it"
 		}
 		tools = append(tools, tool)
 	}

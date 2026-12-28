@@ -33,7 +33,7 @@ func (p *webhookProvider) Send(ctx context.Context, notification Notification) e
 	}
 	source := notification.Source
 	if source == "" {
-		source = SourceOpenCode
+		source = SourceOpenCode2
 	}
 	body := map[string]any{
 		"event":  event,

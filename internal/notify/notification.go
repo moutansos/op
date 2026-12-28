@@ -20,7 +20,6 @@ const (
 type Source string
 
 const (
-	SourceOpenCode   Source = "opencode"
 	SourceOpenCode2  Source = "opencode2"
 	SourceClaudeCode Source = "claude-code"
 	SourceGrokCode   Source = "grok-code"
@@ -81,8 +80,6 @@ func (s Source) Label() string {
 		return "Codex"
 	case SourceCopilotCLI:
 		return "Copilot CLI"
-	case SourceOpenCode2:
-		return "OpenCode 2"
 	case SourceMuxplane:
 		return "Muxplane"
 	default:
@@ -168,16 +165,7 @@ func projectName(directory string) string {
 	return parts[len(parts)-1]
 }
 
-func DesktopURL(baseURL, directory, sessionID string) string {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" || sessionID == "" {
-		return ""
-	}
-	encoded := base64.RawURLEncoding.EncodeToString([]byte(directory))
-	return baseURL + "/" + encoded + "/session/" + sessionID
-}
-
-// DesktopURLForServer builds an OpenCode 2 web-UI link. The UI keys sessions by
+// DesktopURLForServer builds an OpenCode web-UI link. The UI keys sessions by
 // the public server URL, not the project directory:
 // {desktopBaseUrl}/server/{base64url(serverUrl)}/session/{sessionID}.
 func DesktopURLForServer(desktopBaseURL, serverURL, sessionID string) string {

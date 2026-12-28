@@ -447,6 +447,14 @@ func (r *runner) insideGitRepository(ctx context.Context, directory string) bool
 }
 
 func (r *runner) runDashboardTUI(ctx context.Context, service Service) error {
+	// The embedded server and notification watcher log from this process. While
+	// the dashboard owns the terminal, those lines must not go to stderr or
+	// they paint over the panels. A parent link with notifications disabled
+	// does not start a logger.
+	if r.dashboardLogsInProcess() {
+		stopLogs := r.silenceDashboardLogs()
+		defer stopLogs()
+	}
 	if r.config.Server.Enabled {
 		return r.runServingDashboard(ctx, service)
 	}
@@ -454,6 +462,13 @@ func (r *runner) runDashboardTUI(ctx context.Context, service Service) error {
 		return r.runParentDashboard(ctx, service)
 	}
 	return r.runDashboardUI(ctx, service, nil)
+}
+
+func (r *runner) dashboardLogsInProcess() bool {
+	if r.config.Server.Enabled {
+		return true
+	}
+	return r.config.Server.State.ParentURL != "" && r.config.Notifications.Enabled
 }
 
 func (r *runner) runDashboardUI(ctx context.Context, service Service, tracker *state.Tracker) error {
@@ -606,7 +621,7 @@ func (r *runner) newStateTracker(service domain.Service) (*state.Tracker, *notif
 	if !r.config.Notifications.Enabled {
 		return tracker, nil, nil
 	}
-	logger := slog.New(slog.NewTextHandler(r.options.Stderr, nil))
+	logger := r.logger()
 	notifyService, err := notify.New(notifyOptions(r.config.Notifications, logger))
 	if err != nil {
 		return nil, nil, err
@@ -617,14 +632,7 @@ func (r *runner) newStateTracker(service domain.Service) (*state.Tracker, *notif
 
 func (r *runner) runParentWork(ctx context.Context, tracker *state.Tracker, notifyService *notify.Service) {
 	if notifyService != nil {
-		logger := slog.New(slog.NewTextHandler(r.options.Stderr, nil))
-		if r.config.Notifications.OpenCode.BaseURL != "" {
-			go func() {
-				if err := notifyService.WatchOpenCode(ctx); err != nil && ctx.Err() == nil {
-					logger.Error("opencode notification watcher stopped", "err", err)
-				}
-			}()
-		}
+		logger := r.logger()
 		if r.config.Notifications.OpenCode2.Enabled {
 			go func() {
 				if err := notifyService.WatchOpenCode2(ctx); err != nil && ctx.Err() == nil {
@@ -657,7 +665,7 @@ func (r *runner) serverOptions(service domain.Service) (server.Options, *state.T
 		return server.Options{}, nil, nil, err
 	}
 	options.State = tracker
-	options.Logger = slog.New(slog.NewTextHandler(r.options.Stderr, nil))
+	options.Logger = r.logger()
 	runs, err := r.newHarnessService(service, options.Logger)
 	if err != nil {
 		return server.Options{}, nil, nil, err
@@ -722,12 +730,6 @@ func notifyOptions(config config.NotificationsConfig, logger *slog.Logger) notif
 	return notify.Options{
 		Debounce:          config.Debounce.Duration,
 		IgnoreDirectories: config.IgnoreDirectories,
-		OpenCode: notify.OpenCodeConfig{
-			BaseURL:        config.OpenCode.BaseURL,
-			DesktopBaseURL: config.OpenCode.DesktopBaseURL,
-			Username:       config.OpenCode.Username,
-			Password:       config.OpenCode.Password,
-		},
 		OpenCode2: notify.OpenCode2Config{
 			Enabled:        config.OpenCode2.Enabled,
 			BaseURL:        config.OpenCode2.BaseURL,

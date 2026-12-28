@@ -234,7 +234,10 @@ dashboard status line, and in the API response's `warnings`.
 
 The dashboard contains Projects, System + Processes, Tmux, and Actions / Status sections. At least
 44 columns by 14 rows are required. Wide terminals use two columns, medium terminals stack the
-panels, and narrow or short terminals use tabs.
+panels, and narrow or short terminals use tabs. When the dashboard hosts the local API or a parent
+link, notification and server logs stay off the screen: warnings and errors go to `dashboard.log`
+in `$XDG_RUNTIME_DIR/op` (or `$XDG_CACHE_HOME/op/runtime` when the runtime directory is unset) so
+watcher output cannot overwrite the panels.
 
 Keys:
 
@@ -536,12 +539,6 @@ The canonical file is JSON:
     "enabled": false,
     "debounce": "3s",
     "ignoreDirectories": [],
-    "opencode": {
-      "baseUrl": "",
-      "desktopBaseUrl": "",
-      "username": "",
-      "password": ""
-    },
     "opencode2": {
       "enabled": false,
       "baseUrl": "",
@@ -601,11 +598,6 @@ The canonical file is JSON:
     {
       "name": "Open opencode",
       "command": "cd {{oproot}} && opencode {{path}}",
-      "runInPreferredShell": true
-    },
-    {
-      "name": "Open opencode2",
-      "command": "cd {{oproot}} && opencode2 {{path}}",
       "runInPreferredShell": true
     }
   ]
@@ -690,11 +682,16 @@ idle instead of assumed to be mid-task. `agents.scanLines` bounds how many trail
 are pattern matched.
 
 `agents.definitions` replaces the built-in profiles for `opencode`, `opencode2`, `claude`, `codex`,
-`aider`, `gemini`, and `grok`. Each definition takes a `name`, a `match` list of command names compared
-against the pane's foreground process, and optional `busyPatterns`, `promptPatterns`, and
-`approvalPatterns` regular expressions. Pattern lists are unioned with op's generic patterns rather
-than replacing them, so a definition only needs to carry what is specific to that agent. OpenCode 1
-matches `opencode`, `oc`, and `oca`; OpenCode 2 matches `opencode2`.
+`aider`, `gemini`, `antigravity`, and `grok`. Each definition takes a `name`, a `match` list of
+command names compared against the pane's foreground process, and optional `busyPatterns`,
+`promptPatterns`, `permissionPatterns`, and `approvalPatterns` regular expressions. Op combines
+these with its generic patterns, so a definition only needs to carry what is specific to that agent.
+The `opencode` profile matches `opencode`, `oc`, and `oca`; `opencode2` matches the `opencode2` command.
+
+Antigravity CLI matches `agy`. Run it in a tmux pane to track its activity, workspace trust
+prompt, tool permissions and confirmations on the dashboard and in `/v1/stats`.
+If you copied `config.example.json`, remove the example `agents.definitions` list or set it to
+`[]` to enable all built-in profiles.
 
 ```json
 {
@@ -723,45 +720,42 @@ Windows shell until the pane is restarted.
 
 ### Session Notifications
 
-`op serve` can watch OpenCode 1's `/global/event` SSE stream, OpenCode 2's `/api/event` stream, and
-accept hook payloads from Claude Code, Grok, Codex, and Copilot CLI, then push Discord, Microsoft
-Teams, generic webhook, or parent-instance notifications when a session becomes idle, asks a
-question, or needs permission. `POST /v1/notify` also accepts a `quota` notification from muxplane.
-Each `quotas` entry is one provider quota class (`low` or `out`) after subscriptions have already
-been pooled. Discord, Teams, and parent providers deliver that card. The generic webhook forwards
-it as event `quota` rather than a session event, and it is not stored as agent activity.
+`op serve` can watch OpenCode's `/api/event` SSE stream and accept hook payloads from Claude Code,
+Grok, Codex, and Copilot CLI, then push Discord, Microsoft Teams, generic webhook, or
+parent-instance notifications when a session becomes idle, asks a question, or needs permission.
+`POST /v1/notify` also accepts a `quota` notification from muxplane. Each `quotas` entry is one
+provider quota class (`low` or `out`) after subscriptions have already been pooled. Discord, Teams,
+and parent providers deliver that card. The generic webhook forwards it as event `quota` rather than
+a session event, and it is not stored as agent activity.
 
 This is independent of observational pane detection. SSE reports accurate idle/question/permission
 transitions for OpenCode server-mode sessions, including those with no tmux pane. The dashboard
 classifier is unchanged.
 
-`notifications.enabled` turns the whole feature off. When enabled, configure at least
-`notifications.opencode.baseUrl`, `notifications.opencode2.enabled`, or `notifications.ingest.enabled`.
-Idle notifications from OpenCode are sent only on a busy-to-idle transition after
-`notifications.debounce` (3s by default), and are cancelled if the session goes busy again. Subagent
-sessions are skipped. `ignoreDirectories` suppresses any session whose project path is that directory
-or below it.
+`notifications.enabled` turns the whole feature off. When enabled, set at least one of
+`notifications.opencode2.enabled` and `notifications.ingest.enabled`. Idle notifications from
+OpenCode are sent only on a busy-to-idle transition after `notifications.debounce` (3s by default),
+and are cancelled if the session goes busy again. Subagent sessions are skipped. `ignoreDirectories`
+suppresses any session whose project path is that directory or below it.
 
-OpenCode 1 and OpenCode 2 can be watched together. `notifications.opencode` is the v1 server
-(`http://127.0.0.1:4096` by convention). `notifications.opencode2.enabled` watches the v2 background
+OpenCode 2 or newer is required; OpenCode 1 is not supported, and a leftover `notifications.opencode`
+block is ignored with a warning. `notifications.opencode2.enabled` watches the OpenCode background
 service; leave `baseUrl` and `password` empty to discover them from
 `~/.local/state/opencode/service.json` (or `$XDG_STATE_HOME/opencode/service.json`). Set them
-explicitly to pin a specific v2 server. v2 auth is HTTP Basic with username `opencode`. When `op` runs
-in WSL and the v2 service runs on Windows, set `notifications.opencode2.windowsHost` to make requests
+explicitly to pin a specific server. Auth is HTTP Basic with username `opencode`. When `op` runs
+in WSL and the service runs on Windows, set `notifications.opencode2.windowsHost` to make requests
 through Windows' `curl.exe`; see [Windows-to-WSL delegation](docs/windows-wsl.md#session-notifications).
 
-v1 desktop links are `{desktopBaseUrl}/{base64url(directory)}/session/{id}`. v2 links are
-`{desktopBaseUrl}/server/{base64url(serverUrl)}/session/{id}` because the shared web UI can talk to
-more than one server. `notifications.opencode2.serverUrl` is that public URL as the frontend knows
-it; when it is empty, the resolved `baseUrl` is used. After the idle debounce, v2 also checks
-`/api/session/active` and skips the notification if the session is still running.
+Desktop links are `{desktopBaseUrl}/server/{base64url(serverUrl)}/session/{id}` because the shared
+web UI can talk to more than one server. `notifications.opencode2.serverUrl` is that public URL as
+the frontend knows it; when it is empty, the resolved `baseUrl` is used. After the idle debounce,
+`op` also checks `/api/session/active` and skips the notification if the session is still running.
 
-One OpenCode prompt is described twice (the asked event and the underlying tool part). `op`
-correlates both by tool call id and sends one card. Identical notifications for the same session
-inside 15 seconds are dropped as well. Grok session titles are read from
-`$GROK_HOME/sessions/<cwd>/<sessionId>/summary.json` (`generated_title`, then `session_summary`)
-when a hook is forwarded. Discord cards title the embed `{project} · {session}` and put the harness
-and machine in the webhook username.
+OpenCode prompts are correlated by request id and tool call id, so each one sends one card.
+Identical notifications for the same session inside 15 seconds are dropped as well. Grok session
+titles are read from `$GROK_HOME/sessions/<cwd>/<sessionId>/summary.json` (`generated_title`, then
+`session_summary`) when a hook is forwarded. Discord cards title the embed `{project} · {session}`
+and put the harness and machine in the webhook username.
 
 An OpenCode card has one **Open in OpenCode Desktop** button when `desktopBaseUrl` is set.
 `notifications.muxplane` adds **Open in app** and **Open in tmux** ahead of it, and the desktop
@@ -983,9 +977,20 @@ Under WSL, the host figures describe the WSL virtual machine, so the panel shows
 instead: `Windows` for the whole machine and `WSL` for the virtual machine inside it, each with CPU,
 used/total memory, and uptime, plus the logical CPU count for Windows and the load average for WSL.
 Windows figures come from one long-lived `powershell.exe` started through WSL interop that reads
-system counters directly; it adds a few milliseconds per refresh and exits with the dashboard. If it
-cannot start, the Windows row shows why and retries every 30 seconds; the WSL row is unaffected.
-`GET /v1/stats` returns the same data as `windowsHost`.
+system counters directly, including the system drive's used and total bytes; it adds a few
+milliseconds per refresh and exits with the dashboard. If it cannot start, the Windows row shows why
+and retries every 30 seconds; the WSL row is unaffected. `GET /v1/stats` returns the same data as
+`windowsHost`, with `diskUsed` and `diskTotal` for that system drive.
+
+Parents such as muxplane read `host` from the state snapshot, which is the whole machine: on native
+Linux the sampled host, and under WSL the Windows counters once they are ready. Until that first
+Windows sample arrives, `host` stays the virtual machine rather than publishing zeros. While Windows
+counters are ready the virtual machine is also published as `wsl`, with the same shape as `host`.
+`host.loadAverage` is zero under WSL because Windows has no load average; the virtual machine's load
+average stays on `wsl`. The first Windows reading has no CPU delta, so `host` keeps its previous CPU
+until the next sample. If Windows sampling later fails, `host` keeps the last Windows numbers but is
+marked failed immediately, and `wsl` keeps updating. A failed stats sample marks both stale without
+removing `wsl`; only a successful native Linux sample does.
 
 Windows programs started from a pane, such as `pwsh.exe`, `opencode.exe`, or Windows `nvim`, appear
 only as a small interop stub on the Linux side. Under WSL the sampler also finds every Windows
@@ -1110,7 +1115,10 @@ conflicts.
 
 `GET /v1/stats` reports used and total bytes on the root filesystem (`/`) as
 `host.diskUsed` and `host.diskTotal`. A zero total means disk usage is unavailable.
-Under WSL this measures the Linux filesystem inside the distribution.
+Under WSL this measures the Linux filesystem inside the distribution; the Windows
+system drive is `windowsHost.diskUsed` and `windowsHost.diskTotal`. The state
+snapshot's `host` uses the Windows system drive instead, and keeps this root
+filesystem on `wsl`.
 
 On Linux, `host.gpus` lists physical GPUs by PCI address (`deviceId`), with
 `vendor`, `model` and an independent `capturedAt`. Each reading is optional:
@@ -1126,6 +1134,20 @@ can limit coverage. NVIDIA counters require `nvidia-smi`; the two-second query
 is skipped if any NVIDIA card is suspended to avoid waking it. Suspended cards
 can still appear with their identity alone.
 
+Under WSL, `windowsHost.gpus` uses the same record for Windows hardware
+adapters. Prefer this list when present to avoid counting a GPU twice.
+`deviceId` pairs the DXGI adapter LUID (valid until reboot) with the physical
+index. A separate PowerShell worker reads WDDM GPU Adapter Memory and GPU
+Engine counters. Utilization is the busiest engine after summing processes;
+it needs two consecutive readings. DXGI capacities remain available without
+usage counters. These sources do not report temperature or power. If interop
+is disabled or the worker times out, Linux statistics remain available.
+
+On a WSL host with a WDDM GPU, run `OP_WSL_GPU_INTEGRATION=1 go test -v
+./internal/stats -run TestIntegrationWindowsGPUsUnderWSL -count=1` at idle
+and under load. Compare the last two readings with Task Manager's Performance
+tab for each GPU, including dedicated and shared memory separately.
+
 Runtime API documentation:
 
 - OpenAPI JSON: `http://127.0.0.1:8787/openapi.json` or `/v1/openapi.json`.
@@ -1138,7 +1160,7 @@ internet access.
 
 `GET /v1/harnesses` lists the coding agents installed on this machine: the
 ones op can start (`opencode`, `claude`, `codex`) and the ones it only
-recognizes in panes (`grok`, `gemini`, `aider`, `copilot`). Each has its path,
+recognizes in panes (`grok`, `gemini`, `aider`, `copilot`, `antigravity`). Each has its path,
 version, whether a run can use it (`launchable`), and if not, why (`detail`).
 tmux is listed too. op looks on its own `PATH` and then in the usual per-user
 install directories (`~/.local/bin`, `~/.opencode/bin`, `~/.bun/bin`,

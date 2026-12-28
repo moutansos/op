@@ -78,7 +78,7 @@ func permissionKeys(event permissionEvent) []string {
 func dedupeKey(notification Notification) string {
 	source := notification.Source
 	if source == "" {
-		source = SourceOpenCode
+		source = SourceOpenCode2
 	}
 	base := string(notification.Type) + ":" + string(source) + ":" + notification.SessionID + ":" + notification.Hostname
 	switch notification.Type {
