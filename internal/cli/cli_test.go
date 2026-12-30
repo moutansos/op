@@ -147,6 +147,7 @@ type testRuntime struct {
 	agentsTUICalls          int
 	prTUICalls              int
 	prDirectory             string
+	prPreferred             []string
 	issueDirectory          string
 	tuiOptions              tui.Options
 	serverCalls             int
@@ -235,9 +236,10 @@ func (r *testRuntime) options() Options {
 			r.tuiOptions = options
 			return nil
 		},
-		RunPullRequestTUI: func(_ context.Context, service tui.PullRequestService) error {
+		RunPullRequestTUI: func(_ context.Context, service tui.PullRequestService, preferred []string) error {
 			r.prTUICalls++
 			r.prDirectory = string(service.(fakePullRequestService))
+			r.prPreferred = preferred
 			return nil
 		},
 		NewPullRequestService: func(directory string) tui.PullRequestService {

@@ -379,13 +379,22 @@ pane path would show the wrong branch's pull request and merge from the wrong ch
 session from the `--session` flag the TUI was started with, or by matching the `OC | <title>` pane
 title against the service's sessions in the pane's repository and its worktrees. It reaches the
 service with `opencode api`. If no session matches, or its directory is not a repository, the pane
-path is used as before. The `prefix` + `I` issues popup follows the same rules. `op` installs the binding
+path is used as before. The `prefix` + `I` issues popup follows the same rules.
+
+OpenCode tabs in one repository usually share a checkout, so the checked-out branch may belong to
+another tab. The popup therefore looks for pull request links in the focused tab's session and opens
+the newest one the session created with `gh`, `tea`, or `az`, or else the newest one it mentions, if
+that pull request is still open. Output that links several pull requests, such as a listing, is
+ignored. Without a match, the checked-out branch decides.
+
+`op` installs the binding
 on the tmux server when it reconciles the managed session, next to the `prefix` + `A` agents list.
 If `op pr` fails before it starts, the popup stays open to show the error.
 
 The viewer lists the repository's open pull requests with their check results, branches, author,
 and age. When one is open for the checked-out branch (matched by the branch it tracks, if any, and
-never a fork's same-named branch), it is marked `●` and opens straight away. A pull request has
+never a fork's same-named branch), it is marked `●` and opens straight away, unless the focused
+OpenCode session has its own. A pull request has
 three tabs:
 
 - **Overview**: state and draft/fork badges, author, branches, size, a check summary that names the

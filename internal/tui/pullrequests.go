@@ -232,14 +232,16 @@ type prLinkMsg struct {
 }
 
 type pullRequestModel struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	service  PullRequestService
-	snapshot pullrequest.Snapshot
-	loaded   bool
-	loading  bool
-	screen   prScreen
-	tab      prTab
+	ctx     context.Context
+	cancel  context.CancelFunc
+	service PullRequestService
+	// preferred holds the URLs of the pull requests to open first, best first.
+	preferred []string
+	snapshot  pullrequest.Snapshot
+	loaded    bool
+	loading   bool
+	screen    prScreen
+	tab       prTab
 	// detail is the number of the pull request being viewed.
 	detail      int
 	cursor      int
@@ -580,11 +582,12 @@ func (m pullRequestModel) refreshRunningCmd() tea.Cmd {
 }
 
 // applySnapshot keeps the viewed pull request open across refreshes. The
-// first load opens the pull request for the checked-out branch directly.
+// first load directly opens the first preferred pull request that is listed,
+// or else the one for the checked-out branch.
 func (m *pullRequestModel) applySnapshot(first bool) {
 	pulls := m.snapshot.PullRequests
-	if first && m.snapshot.Current >= 0 {
-		m.cursor = m.snapshot.Current
+	if initial := m.initialIndex(); first && initial >= 0 {
+		m.cursor = initial
 		m.openDetail(pulls[m.cursor].Number)
 		return
 	}
@@ -597,6 +600,17 @@ func (m *pullRequestModel) applySnapshot(first bool) {
 	}
 	m.cursor = max(0, min(m.cursor, len(pulls)-1))
 	m.clampScroll()
+}
+
+func (m pullRequestModel) initialIndex() int {
+	for _, link := range m.preferred {
+		for index, pull := range m.snapshot.PullRequests {
+			if strings.EqualFold(pull.URL, link) {
+				return index
+			}
+		}
+	}
+	return m.snapshot.Current
 }
 
 func (m *pullRequestModel) openDetail(number int) {
@@ -922,8 +936,9 @@ func (m *pullRequestModel) clampScroll() {
 	m.scroll = max(0, min(m.scroll, limit))
 }
 
-// RunPullRequests starts the pull request viewer used by the tmux popup.
-func RunPullRequests(ctx context.Context, service PullRequestService) error {
+// RunPullRequests starts the pull request viewer used by the tmux popup. It
+// opens the first of the preferred pull request URLs that is still open.
+func RunPullRequests(ctx context.Context, service PullRequestService, preferred []string) error {
 	if service == nil {
 		return fmt.Errorf("tui: pull request service is required")
 	}
@@ -931,6 +946,7 @@ func RunPullRequests(ctx context.Context, service PullRequestService) error {
 		ctx = context.Background()
 	}
 	model := newPullRequestModel(ctx, service)
+	model.preferred = preferred
 	defer model.cancel()
 	_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithAltScreen()).Run()
 	return err
