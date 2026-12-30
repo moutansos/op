@@ -59,9 +59,9 @@ type Options struct {
 	NewService   func(context.Context, config.Config, app.Options) (Service, error)
 	RunTUI       func(context.Context, domain.Service, tui.Options) error
 	RunAgentsTUI func(context.Context, domain.Service, tui.Options) error
-	// RunPullRequestTUI and NewPullRequestService back op pr. preferred holds
-	// the URLs of the pull requests to open first.
-	RunPullRequestTUI     func(ctx context.Context, service tui.PullRequestService, preferred []string) error
+	// RunPullRequestTUI and NewPullRequestService back op pr. session finds
+	// the pull requests of the agent session it was opened from, if any.
+	RunPullRequestTUI     func(ctx context.Context, service tui.PullRequestService, session tui.SessionPullRequestsFunc) error
 	NewPullRequestService func(directory string) tui.PullRequestService
 	RunIssuesTUI          func(ctx context.Context, directory string) error
 	RunCITUI              func(ctx context.Context, directory string) error

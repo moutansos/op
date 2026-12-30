@@ -382,13 +382,19 @@ service with `opencode api`. If no session matches, or its directory is not a re
 path is used as before. The `prefix` + `I` issues popup follows the same rules.
 
 OpenCode tabs in one repository usually share a checkout, so the checked-out branch may belong to
-another tab. The popup therefore looks for pull request links in the focused tab's session and opens
-the newest one the session created with `gh`, `tea`, or `az`, or else the newest one it mentions, if
-that pull request is still open. Output that links several pull requests, such as a listing, is
-ignored. Without a match, the checked-out branch decides.
+another tab. While the pull requests load, the popup reads the focused tab's session and opens:
 
-`op` installs the binding
-on the tmux server when it reconciles the managed session, next to the `prefix` + `A` agents list.
+1. The newest open pull request the session created with `gh`, `tea`, or a `create_pull_request`
+   tool. If it created some in this repository and none is open any more, the popup shows the list.
+2. Otherwise one the conversation, `git push`, `gh pr`, or `tea pulls` links to, preferring the
+   checked-out branch's. Text with several pull request links, such as a listing, is ignored.
+3. Otherwise the checked-out branch's.
+
+The checked-out branch also decides when the tab has no title yet, when several sessions in the
+repository share its title, or when the session cannot be read within three seconds.
+
+`op` installs the binding on the tmux server when it reconciles the managed session, next to the
+`prefix` + `A` agents list.
 If `op pr` fails before it starts, the popup stays open to show the error.
 
 The viewer lists the repository's open pull requests with their check results, branches, author,

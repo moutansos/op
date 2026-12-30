@@ -23,6 +23,7 @@ type openCodeFixture struct {
 	repos      map[string]string // checkout -> git common directory
 	sessions   []openCodeSession
 	messages   map[string][][]map[string]any // session ID -> pages, newest first
+	failPage   int                           // message page that fails, from 1
 	apiCalls   []string
 	unexpected []string
 }
@@ -116,6 +117,9 @@ func (f *openCodeFixture) writeMessages(id, query string, stdout io.Writer) erro
 		}
 	} else if values.Get("order") != "desc" {
 		return errors.New("messages must be read newest first")
+	}
+	if page+1 == f.failPage {
+		return errors.New("messages unavailable")
 	}
 	if page >= len(f.messages[id]) {
 		return json.NewEncoder(stdout).Encode(map[string]any{"data": []any{}, "cursor": map[string]any{"next": nil}})

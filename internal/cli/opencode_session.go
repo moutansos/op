@@ -37,6 +37,10 @@ type openCodeSession struct {
 
 	// binary is the CLI that found the session.
 	binary string
+	// focused reports that the pane title names this session and no other. An
+	// untitled tab or a shared title still gives a likely directory, but does
+	// not say whose pull requests to open.
+	focused bool
 }
 
 type openCodePane struct {
@@ -73,6 +77,7 @@ func (r *runner) shownOpenCodeSession(ctx context.Context, panePath string) open
 	if id := openCodeSessionFlag(pane.args); id != "" {
 		if session, ok := r.getOpenCodeSession(ctx, binary, id); ok && openCodeTitleMatches(pane.title, session.Title) {
 			session.binary = binary
+			session.focused = strings.HasPrefix(pane.title, openCodeTitlePrefix)
 			return session
 		}
 	}
@@ -151,6 +156,7 @@ func (r *runner) findOpenCodeSessionByTitle(ctx context.Context, binary string, 
 	}
 	paneRepository := ""
 	var best openCodeSession
+	matches := 0
 	for _, session := range payload.Data {
 		directory := session.Location.Directory
 		if directory == "" || !openCodeTitleMatches(pane.title, session.Title) {
@@ -166,10 +172,12 @@ func (r *runner) findOpenCodeSessionByTitle(ctx context.Context, binary string, 
 				continue
 			}
 		}
+		matches++
 		if best.ID == "" || session.Time.Updated > best.Time.Updated {
 			best = session
 		}
 	}
+	best.focused = matches == 1
 	return best
 }
 

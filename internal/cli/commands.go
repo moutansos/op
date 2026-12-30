@@ -338,7 +338,9 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 	if command == issuesID {
 		return r.options.RunIssuesTUI(ctx, directory)
 	}
-	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory), r.openCodePullRequests(ctx, session))
+	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory), func(ctx context.Context) tui.SessionPullRequests {
+		return r.openCodePullRequests(ctx, session)
+	})
 }
 
 // checkoutDirectory is the working directory, unless a checkout popup recorded

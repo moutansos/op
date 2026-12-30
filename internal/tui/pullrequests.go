@@ -23,6 +23,23 @@ type PullRequestService interface {
 	Job(context.Context, pullrequest.Workspace, pullrequest.Check) (pullrequest.Job, error)
 }
 
+// SessionPullRequests holds the URLs of the pull requests of the agent session
+// the viewer was opened from, each list newest first.
+type SessionPullRequests struct {
+	Created   []string
+	Mentioned []string
+}
+
+// SessionPullRequestsFunc looks up a session's pull requests. It runs while
+// the viewer loads.
+type SessionPullRequestsFunc func(context.Context) SessionPullRequests
+
+// PullRequestRepository is the part of a pull request's URL that names its
+// repository, in lower case.
+func PullRequestRepository(link string) string {
+	return strings.ToLower(link[:max(0, strings.LastIndex(link, "/"))])
+}
+
 type pullRequestAction struct {
 	key          string
 	label        string
@@ -195,6 +212,7 @@ type prJob struct {
 
 type pullRequestsLoadedMsg struct {
 	snapshot pullrequest.Snapshot
+	session  SessionPullRequests
 	err      error
 }
 
@@ -235,13 +253,13 @@ type pullRequestModel struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	service PullRequestService
-	// preferred holds the URLs of the pull requests to open first, best first.
-	preferred []string
-	snapshot  pullrequest.Snapshot
-	loaded    bool
-	loading   bool
-	screen    prScreen
-	tab       prTab
+	// session is called for the first load; nil without a session.
+	session  SessionPullRequestsFunc
+	snapshot pullrequest.Snapshot
+	loaded   bool
+	loading  bool
+	screen   prScreen
+	tab      prTab
 	// detail is the number of the pull request being viewed.
 	detail      int
 	cursor      int
@@ -347,10 +365,18 @@ func (m pullRequestModel) Init() tea.Cmd {
 }
 
 func (m pullRequestModel) loadCmd() tea.Cmd {
-	ctx, service := m.ctx, m.service
+	ctx, service, session := m.ctx, m.service, m.session
+	if m.loaded || session == nil {
+		return func() tea.Msg {
+			snapshot, err := service.Load(ctx)
+			return pullRequestsLoadedMsg{snapshot: snapshot, err: err}
+		}
+	}
 	return func() tea.Msg {
+		found := make(chan SessionPullRequests, 1)
+		go func() { found <- session(ctx) }()
 		snapshot, err := service.Load(ctx)
-		return pullRequestsLoadedMsg{snapshot: snapshot, err: err}
+		return pullRequestsLoadedMsg{snapshot: snapshot, session: <-found, err: err}
 	}
 }
 
@@ -460,7 +486,12 @@ func (m pullRequestModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		first := !m.loaded
 		m.snapshot, m.loaded = msg.snapshot, true
-		m.applySnapshot(first)
+		if initial := initialPullRequest(m.snapshot, msg.session); first && initial >= 0 {
+			m.cursor = initial
+			m.openDetail(m.snapshot.PullRequests[initial].Number)
+		} else {
+			m.applySnapshot()
+		}
 		if m.screen != prListScreen {
 			// Reloads only when the head commit moved since the last load.
 			cmds := []tea.Cmd{m.loadChecksCmd(false)}
@@ -581,16 +612,8 @@ func (m pullRequestModel) refreshRunningCmd() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// applySnapshot keeps the viewed pull request open across refreshes. The
-// first load directly opens the first preferred pull request that is listed,
-// or else the one for the checked-out branch.
-func (m *pullRequestModel) applySnapshot(first bool) {
-	pulls := m.snapshot.PullRequests
-	if initial := m.initialIndex(); first && initial >= 0 {
-		m.cursor = initial
-		m.openDetail(pulls[m.cursor].Number)
-		return
-	}
+// applySnapshot keeps the viewed pull request open across refreshes.
+func (m *pullRequestModel) applySnapshot() {
 	if m.screen != prListScreen {
 		if index := m.indexOf(m.detail); index >= 0 {
 			m.cursor = index
@@ -598,19 +621,45 @@ func (m *pullRequestModel) applySnapshot(first bool) {
 			m.leaveDetail()
 		}
 	}
-	m.cursor = max(0, min(m.cursor, len(pulls)-1))
+	m.cursor = max(0, min(m.cursor, len(m.snapshot.PullRequests)-1))
 	m.clampScroll()
 }
 
-func (m pullRequestModel) initialIndex() int {
-	for _, link := range m.preferred {
-		for index, pull := range m.snapshot.PullRequests {
-			if strings.EqualFold(pull.URL, link) {
-				return index
+// initialPullRequest is the index of the pull request the viewer opens with,
+// or -1 for the list: the newest open one the session created, then one it
+// mentions, preferring the checked-out branch's, then the checked-out
+// branch's. Once everything the session created here is closed, the
+// checked-out branch may belong to another session, so the list is shown.
+func initialPullRequest(snapshot pullrequest.Snapshot, session SessionPullRequests) int {
+	find := func(links []string) int {
+		for _, link := range links {
+			for index, pull := range snapshot.PullRequests {
+				if strings.EqualFold(pull.URL, link) {
+					return index
+				}
 			}
 		}
+		return -1
 	}
-	return m.snapshot.Current
+	if index := find(session.Created); index >= 0 {
+		return index
+	}
+	current := snapshot.Current
+	if current >= 0 {
+		link := snapshot.PullRequests[current].URL
+		for _, created := range session.Created {
+			if PullRequestRepository(created) == PullRequestRepository(link) {
+				return -1
+			}
+		}
+		if slices.ContainsFunc(session.Mentioned, func(mentioned string) bool { return strings.EqualFold(mentioned, link) }) {
+			return current
+		}
+	}
+	if index := find(session.Mentioned); index >= 0 {
+		return index
+	}
+	return current
 }
 
 func (m *pullRequestModel) openDetail(number int) {
@@ -937,8 +986,9 @@ func (m *pullRequestModel) clampScroll() {
 }
 
 // RunPullRequests starts the pull request viewer used by the tmux popup. It
-// opens the first of the preferred pull request URLs that is still open.
-func RunPullRequests(ctx context.Context, service PullRequestService, preferred []string) error {
+// prefers the pull requests of the agent session it was opened from; session
+// is nil without one.
+func RunPullRequests(ctx context.Context, service PullRequestService, session SessionPullRequestsFunc) error {
 	if service == nil {
 		return fmt.Errorf("tui: pull request service is required")
 	}
@@ -946,7 +996,7 @@ func RunPullRequests(ctx context.Context, service PullRequestService, preferred 
 		ctx = context.Background()
 	}
 	model := newPullRequestModel(ctx, service)
-	model.preferred = preferred
+	model.session = session
 	defer model.cancel()
 	_, err := tea.NewProgram(model, tea.WithContext(ctx), tea.WithAltScreen()).Run()
 	return err

@@ -755,30 +755,41 @@ func TestPullRequestViewerFollowsRunningJobLog(t *testing.T) {
 	}
 }
 
-func TestPullRequestsOpenPreferredPullRequestFirst(t *testing.T) {
+func TestPullRequestsOpenSessionPullRequestFirst(t *testing.T) {
 	const base = "https://github.com/moutansos/op/pull/"
 	for name, tc := range map[string]struct {
-		current   int
-		preferred []string
-		want      int // 0 stays on the list
+		current int
+		session SessionPullRequests
+		want    int // 0 stays on the list
 	}{
-		"over the checked-out branch": {current: 1, preferred: []string{base + "12"}, want: 12},
-		"first one still open":        {current: -1, preferred: []string{base + "40", base + "9", base + "12"}, want: 9},
-		"host case differs":           {current: 1, preferred: []string{"https://GitHub.com/moutansos/op/pull/12"}, want: 12},
-		"other repository":            {current: 1, preferred: []string{"https://github.com/other/repo/pull/12"}, want: 9},
-		"none open and no branch":     {current: -1, preferred: []string{base + "40"}},
+		"created over the checked-out branch":   {current: 1, session: SessionPullRequests{Created: []string{base + "12"}}, want: 12},
+		"newest created still open":             {current: -1, session: SessionPullRequests{Created: []string{base + "40", base + "9", base + "12"}}, want: 9},
+		"host case differs":                     {current: 1, session: SessionPullRequests{Created: []string{"https://GitHub.com/moutansos/op/pull/12"}}, want: 12},
+		"created ones closed":                   {current: 1, session: SessionPullRequests{Created: []string{base + "40"}}},
+		"created in another repository":         {current: 1, session: SessionPullRequests{Created: []string{"https://github.com/other/repo/pull/12"}}, want: 9},
+		"mentioned over the checked-out branch": {current: 1, session: SessionPullRequests{Mentioned: []string{base + "12"}}, want: 12},
+		"checked-out branch also mentioned":     {current: 1, session: SessionPullRequests{Mentioned: []string{base + "12", base + "9"}}, want: 9},
+		"mentioned one closed":                  {current: 1, session: SessionPullRequests{Mentioned: []string{base + "40"}}, want: 9},
+		"none open and no branch":               {current: -1, session: SessionPullRequests{Mentioned: []string{base + "40"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			snapshot := samplePullRequests(tc.current)
 			for index := range snapshot.PullRequests {
 				snapshot.PullRequests[index].URL = base + strconv.Itoa(snapshot.PullRequests[index].Number)
 			}
+			lookups := 0
 			model := newPullRequestModel(context.Background(), &fakePullRequests{snapshots: []pullrequest.Snapshot{snapshot}})
 			defer model.cancel()
-			model.preferred = tc.preferred
+			model.session = func(context.Context) SessionPullRequests {
+				lookups++
+				return tc.session
+			}
 			opened := drain(t, model, model.Init()).(pullRequestModel)
 			if opened.detail != tc.want || (opened.screen == prDetailScreen) != (tc.want != 0) {
 				t.Fatalf("detail = %d, screen = %v, want %d", opened.detail, opened.screen, tc.want)
+			}
+			if drain(t, opened, opened.loadCmd()); lookups != 1 {
+				t.Fatalf("session lookups = %d, want only the first load to look it up", lookups)
 			}
 		})
 	}
