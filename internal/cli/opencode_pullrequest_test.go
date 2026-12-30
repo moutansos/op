@@ -142,7 +142,7 @@ func TestOpenCodeMessagePullRequests(t *testing.T) {
 		"printed substitution": {message: shellMessage(`url=$(gh pr create --fill); echo "$url"`, pullURL+"3\n"), created: three},
 		"environment":          {message: shellMessage("GH_PAGER= gh pr create --fill", pullURL+"3\n"), created: three},
 		"--help quoted":        {message: shellMessage(`gh pr create --title "Document --help"`, pullURL+"3\n"), created: three},
-		"acp command":          {message: toolMessage("acp_run_command", map[string]any{"CommandLine": "gh pr create --fill"}, pullURL+"3\n"), created: three},
+		"acp command":          {message: toolMessage("acp_run_command", map[string]any{"CommandLine": "gh pr create --fill"}, `{"output":"Creating pull request\r\n`+pullURL+`3\r\n"}`), created: three},
 		"forge tool": {
 			message: toolMessage("github_create_pull_request", map[string]any{"title": "x"}, `{"url":"https://api.github.com/repos/moutansos/op/pulls/3","html_url":"`+pullURL+`3"}`),
 			created: three,

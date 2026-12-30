@@ -132,6 +132,13 @@ func (p openCodePart) outputPullRequests(output string) (created, mentioned []st
 	if strings.HasSuffix(p.Name, createPullRequestTool) || createPullRequestCallPattern.MatchString(input.Code) {
 		return toolPullRequest(output), nil
 	}
+	// acp_run_command wraps what the command printed in JSON.
+	var wrapped struct {
+		Output string `json:"output"`
+	}
+	if json.Unmarshal([]byte(output), &wrapped) == nil && wrapped.Output != "" {
+		output = wrapped.Output
+	}
 	reports := strings.Contains(input.Code, "pull_request")
 	for _, command := range []string{input.Command, input.CommandLine} {
 		reports = reports || pullRequestCommandPattern.MatchString(command)
