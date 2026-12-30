@@ -22,14 +22,26 @@ const (
 // request.
 const createPullRequestTool = "create_pull_request"
 
-// commandStart matches where a shell command can begin, so a command that is
-// only searched for or quoted does not count.
-const commandStart = `(?m)(?:^|&&|\|\||[;|({]|\b(?:then|do|else)\s)\s*(?:\w+=\S*\s+)*`
+// commandStart matches where a shell command can begin, with the variables
+// and wrappers in front of it, so a command that is only searched for or
+// quoted does not count. A pipe needs a space after it because quoted search
+// patterns use it between alternatives.
+const (
+	commandStart = `(?m)(?:^|&&|\|\||\|\s|;|\$\(|\{\s|\b(?:then|do|else|if|while)\s)\s*` +
+		`(?:(?:\w+=(?:\$\([^)]*\)|\S*)|!|env|command|time|timeout\s+\S+)\s+)*`
+	ghPullRequest  = `gh\s+(?:(?:-R|--repo)[\s=]\S+\s+)?pr`
+	teaPullRequest = `tea\s+(?:pulls?|pr)`
+)
 
 var (
 	pullRequestURLPattern     = regexp.MustCompile("https?://[^\\s\"'`<>()\\[\\]\\\\|]+/(?:pull|pulls|pullrequest)/[0-9]+")
-	createPullRequestPattern  = regexp.MustCompile(commandStart + `(?:gh\s+pr\s+(?:create|new)|tea\s+(?:pulls?|pr)\s+(?:create|c))\b(\s+(?:--help|-h)\b)?`)
-	pullRequestCommandPattern = regexp.MustCompile(commandStart + `(?:git\s+(?:-C\s+\S+\s+)?push|gh\s+pr|tea\s+(?:pulls?|pr))\b`)
+	createPullRequestPattern  = regexp.MustCompile(commandStart + `(?:` + ghPullRequest + `\s+(?:create|new)|` + teaPullRequest + `\s+(?:create|c))\b(\s+(?:--help|-h)\b)?`)
+	pullRequestCommandPattern = regexp.MustCompile(commandStart + `(?:git\s+(?:-C\s+\S+\s+)?push|` + ghPullRequest + `|` + teaPullRequest + `)\b`)
+	// createPullRequestCallPattern matches a script calling a forge tool.
+	createPullRequestCallPattern = regexp.MustCompile(createPullRequestTool + `(?:["']\])?\(`)
+	// pullRequestFieldPattern matches the field of a forge's pull request
+	// that links to it, unlike links in its description.
+	pullRequestFieldPattern = regexp.MustCompile(`"html_url\\*"\s*:\s*\\*"(` + pullRequestURLPattern.String() + `)\\*"`)
 )
 
 type openCodeText struct {
@@ -58,15 +70,14 @@ type openCodePart struct {
 // openCodePullRequests finds the pull requests an OpenCode session worked on.
 // Sessions in one repository usually share a checkout, so the checked-out
 // branch cannot tell their pull requests apart. Mentions are only returned
-// when the whole session was read without finding one it created: an unread
-// page could hold the session's own.
+// when the whole session was read: an unread page could hold one it created.
 func (r *runner) openCodePullRequests(ctx context.Context, session openCodeSession) tui.SessionPullRequests {
 	if !session.focused {
 		return tui.SessionPullRequests{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, openCodeLookupTimeout)
 	defer cancel()
-	var mentioned []string
+	var created, mentioned []string
 	query := url.Values{"limit": {openCodeMessagePageSize}, "order": {"desc"}}
 	for range openCodeMessagePages {
 		var page struct {
@@ -76,24 +87,20 @@ func (r *runner) openCodePullRequests(ctx context.Context, session openCodeSessi
 			} `json:"cursor"`
 		}
 		if !r.openCodeAPI(ctx, session.binary, "/api/session/"+url.PathEscape(session.ID)+"/message?"+query.Encode(), &page) {
-			return tui.SessionPullRequests{}
+			break
 		}
-		var created []string
 		for _, message := range page.Data {
 			messageCreated, messageMentioned := message.pullRequests()
 			created = append(created, messageCreated...)
 			mentioned = append(mentioned, messageMentioned...)
 		}
-		if len(created) > 0 {
-			return tui.SessionPullRequests{Created: created}
-		}
 		if len(page.Data) == 0 || page.Cursor.Next == "" {
-			return tui.SessionPullRequests{Mentioned: mentioned}
+			return tui.SessionPullRequests{Created: created, Mentioned: mentioned}
 		}
 		// The API rejects an order next to a cursor, which carries its own.
 		query = url.Values{"limit": {openCodeMessagePageSize}, "cursor": {page.Cursor.Next}}
 	}
-	return tui.SessionPullRequests{}
+	return tui.SessionPullRequests{Created: created}
 }
 
 // pullRequests returns the pull request URLs in a message, newest first.
@@ -103,23 +110,18 @@ func (m openCodeMessage) pullRequests() (created, mentioned []string) {
 			mentioned = append(mentioned, onlyPullRequest(part.Text)...)
 			continue
 		}
-		creates, reports := part.pullRequestCall()
 		for _, output := range slices.Backward(part.State.Content) {
-			switch {
-			case creates:
-				created = append(created, createdPullRequests(output.Text)...)
-			case reports:
-				mentioned = append(mentioned, onlyPullRequest(output.Text)...)
-			}
+			outputCreated, outputMentioned := part.outputPullRequests(output.Text)
+			created = append(created, outputCreated...)
+			mentioned = append(mentioned, outputMentioned...)
 		}
 	}
 	return created, append(mentioned, onlyPullRequest(m.Text)...)
 }
 
-// pullRequestCall reports whether a tool call opens a pull request, and
-// whether its output is about the session's pull requests at all. Files and
-// searches can link any pull request.
-func (p openCodePart) pullRequestCall() (creates, reports bool) {
+// outputPullRequests returns the pull requests in a tool call's output. Only
+// calls that work with pull requests count: files and searches can link any.
+func (p openCodePart) outputPullRequests(output string) (created, mentioned []string) {
 	var input struct {
 		Command     string `json:"command"`
 		CommandLine string `json:"CommandLine"`
@@ -127,22 +129,39 @@ func (p openCodePart) pullRequestCall() (creates, reports bool) {
 	}
 	// Tools name and type their input freely; what does not fit is ignored.
 	_ = json.Unmarshal(p.State.Input, &input)
-	if strings.HasSuffix(p.Name, createPullRequestTool) || strings.Contains(input.Code, createPullRequestTool) {
-		return true, true
+	if strings.HasSuffix(p.Name, createPullRequestTool) || createPullRequestCallPattern.MatchString(input.Code) {
+		return toolPullRequest(output), nil
 	}
+	reports := strings.Contains(input.Code, "pull_request")
 	for _, command := range []string{input.Command, input.CommandLine} {
-		for _, match := range createPullRequestPattern.FindAllStringSubmatch(command, -1) {
-			creates = creates || match[1] == ""
-		}
 		reports = reports || pullRequestCommandPattern.MatchString(command)
+		for _, match := range createPullRequestPattern.FindAllStringSubmatch(command, -1) {
+			if match[1] != "" {
+				continue
+			}
+			if created := printedPullRequests(output); len(created) > 0 {
+				return created, nil
+			}
+		}
 	}
-	return creates, reports
+	if reports {
+		return nil, onlyPullRequest(output)
+	}
+	return nil, nil
 }
 
-// createdPullRequests returns the pull requests a creating call reports. The
-// CLIs print the new URL on a line of its own, after a description that may
-// link others, so the last such line of each repository counts.
-func createdPullRequests(output string) []string {
+// toolPullRequest returns the pull request a forge tool created.
+func toolPullRequest(output string) []string {
+	if fields := pullRequestFieldPattern.FindAllStringSubmatch(output, -1); len(fields) == 1 {
+		return []string{fields[0][1]}
+	}
+	return onlyPullRequest(output)
+}
+
+// printedPullRequests returns the pull requests a CLI created. It prints the
+// new URL on a line of its own, after a description that may link others, so
+// the last such line of each repository counts.
+func printedPullRequests(output string) []string {
 	var created []string
 	repositories := make(map[string]bool)
 	for _, line := range slices.Backward(strings.Split(output, "\n")) {
@@ -154,9 +173,6 @@ func createdPullRequests(output string) []string {
 			repositories[repository] = true
 			created = append(created, line)
 		}
-	}
-	if len(created) == 0 {
-		return onlyPullRequest(output)
 	}
 	return created
 }

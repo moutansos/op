@@ -644,14 +644,15 @@ func initialPullRequest(snapshot pullrequest.Snapshot, session SessionPullReques
 	if index := find(session.Created); index >= 0 {
 		return index
 	}
+	if len(snapshot.PullRequests) > 0 {
+		repository := PullRequestRepository(snapshot.PullRequests[0].URL)
+		if slices.ContainsFunc(session.Created, func(created string) bool { return PullRequestRepository(created) == repository }) {
+			return -1
+		}
+	}
 	current := snapshot.Current
 	if current >= 0 {
 		link := snapshot.PullRequests[current].URL
-		for _, created := range session.Created {
-			if PullRequestRepository(created) == PullRequestRepository(link) {
-				return -1
-			}
-		}
 		if slices.ContainsFunc(session.Mentioned, func(mentioned string) bool { return strings.EqualFold(mentioned, link) }) {
 			return current
 		}

@@ -88,12 +88,20 @@ func TestPullRequestsReadOpenCodeMessagePages(t *testing.T) {
 		failPage           int
 		created, mentioned []string
 	}{
-		"created on an older page": {pages: [][]map[string]any{related, created, {shellMessage("gh pr create", pullURL+"6")}}, created: []string{pullURL + "7"}},
-		"only mentioned":           {pages: [][]map[string]any{related}, mentioned: []string{pullURL + "5"}},
-		"first page fails":         {pages: [][]map[string]any{created}, failPage: 1},
-		"older page fails":         {pages: [][]map[string]any{related, created}, failPage: 2},
-		"older pages not reached":  {pages: append([][]map[string]any{related}, append(filler, created)...)},
-		"no messages":              {},
+		"created on older pages": {
+			pages:   [][]map[string]any{related, created, {shellMessage("gh pr create", pullURL+"6")}},
+			created: []string{pullURL + "7", pullURL + "6"}, mentioned: []string{pullURL + "5"},
+		},
+		"created elsewhere since": {
+			pages:   [][]map[string]any{{shellMessage("gh pr create", "https://github.com/other/repo/pull/2")}, created},
+			created: []string{"https://github.com/other/repo/pull/2", pullURL + "7"},
+		},
+		"page after a created one fails": {pages: [][]map[string]any{append(slices.Clone(related), created...), related}, failPage: 2, created: []string{pullURL + "7"}},
+		"only mentioned":                 {pages: [][]map[string]any{related}, mentioned: []string{pullURL + "5"}},
+		"first page fails":               {pages: [][]map[string]any{created}, failPage: 1},
+		"older page fails":               {pages: [][]map[string]any{related, created}, failPage: 2},
+		"older pages not reached":        {pages: append([][]map[string]any{related}, append(filler, created)...)},
+		"no messages":                    {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newOpenCodeFixture(t, "OC | Task")
@@ -128,17 +136,24 @@ func TestOpenCodeMessagePullRequests(t *testing.T) {
 		message            map[string]any
 		created, mentioned []string
 	}{
-		"gh":            {message: shellMessage("git push && gh pr create --fill", pullURL+"3\n"), created: three},
-		"line breaks":   {message: shellMessage("git push\ngh pr create --fill", pullURL+"3\n"), created: three},
-		"substitution":  {message: shellMessage(`url=$(gh pr create --fill); echo "PR: $url"`, "PR: "+pullURL+"3\n"), created: three},
-		"environment":   {message: shellMessage("GH_PAGER= gh pr create --fill", pullURL+"3\n"), created: three},
-		"--help quoted": {message: shellMessage(`gh pr create --title "Document --help"`, pullURL+"3\n"), created: three},
-		"acp command":   {message: toolMessage("acp_run_command", map[string]any{"CommandLine": "gh pr create --fill"}, pullURL+"3\n"), created: three},
+		"gh":                   {message: shellMessage("git push && gh pr create --fill", pullURL+"3\n"), created: three},
+		"line breaks":          {message: shellMessage("git push\ngh pr create --fill", pullURL+"3\n"), created: three},
+		"substitution":         {message: shellMessage(`url=$(gh pr create --fill); echo "PR: $url"`, "PR: "+pullURL+"3\n"), mentioned: three},
+		"printed substitution": {message: shellMessage(`url=$(gh pr create --fill); echo "$url"`, pullURL+"3\n"), created: three},
+		"environment":          {message: shellMessage("GH_PAGER= gh pr create --fill", pullURL+"3\n"), created: three},
+		"--help quoted":        {message: shellMessage(`gh pr create --title "Document --help"`, pullURL+"3\n"), created: three},
+		"acp command":          {message: toolMessage("acp_run_command", map[string]any{"CommandLine": "gh pr create --fill"}, pullURL+"3\n"), created: three},
 		"forge tool": {
 			message: toolMessage("github_create_pull_request", map[string]any{"title": "x"}, `{"url":"https://api.github.com/repos/moutansos/op/pulls/3","html_url":"`+pullURL+`3"}`),
 			created: three,
 		},
-		"forge tool in a script": {message: toolMessage("execute", map[string]any{"code": "await tools.gitea.create_pull_request({})"}, `{"html_url":"`+pullURL+`3"}`), created: three},
+		"command wrappers": {message: shellMessage("if ! GH_TOKEN=$(gh auth token) timeout 60 gh -R moutansos/op pr create --fill; then exit 1; fi", pullURL+"3\n"), created: three},
+		"forge tool description links another": {
+			message: toolMessage("create_pull_request", map[string]any{"title": "x"}, `{"body":"Follows `+pullURL+`1","html_url": "`+pullURL+`3"}`),
+			created: three,
+		},
+		"forge review in a script": {message: toolMessage("execute", map[string]any{"code": "await tools.github.create_pull_request_review({})"}, `{"html_url":"`+pullURL+`3"}`), mentioned: three},
+		"forge tool in a script":   {message: toolMessage("execute", map[string]any{"code": "await tools.gitea.create_pull_request({})"}, `{"html_url":"`+pullURL+`3"}`), created: three},
 		"tea prints the description first": {
 			message: shellMessage("tea pulls create --title x", "Follows https://git.example/o/r/pulls/1\n\nhttps://git.example/o/r/pulls/2\n"),
 			created: []string{"https://git.example/o/r/pulls/2"},
@@ -150,6 +165,7 @@ func TestOpenCodeMessagePullRequests(t *testing.T) {
 		"created then listed": {message: shellMessage("gh pr create --fill && gh pr list --json url", pullURL+"3\n"+`[{"url":"`+pullURL+`3"},{"url":"`+pullURL+`1"}]`), created: three},
 		"help":                {message: shellMessage("gh pr list --json url; gh pr create --help", pullURL+"3 "+pullURL+"4")},
 		"search":              {message: shellMessage(`rg "gh pr create" docs`, "docs/a.md: "+pullURL+"3")},
+		"search alternatives": {message: shellMessage(`jq 'test("(gh pr create|tea pulls create)")' log`, pullURL+"3\n")},
 		"file":                {message: toolMessage("read", map[string]any{"path": "README.md"}, "Superseded by "+pullURL+"3")},
 		"viewed":              {message: shellMessage("gh pr view 3", "url: "+pullURL+"3"), mentioned: three},
 		"listing":             {message: shellMessage("gh pr list --json url", pullURL+"3 "+pullURL+"4")},

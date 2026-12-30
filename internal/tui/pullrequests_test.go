@@ -766,6 +766,8 @@ func TestPullRequestsOpenSessionPullRequestFirst(t *testing.T) {
 		"newest created still open":             {current: -1, session: SessionPullRequests{Created: []string{base + "40", base + "9", base + "12"}}, want: 9},
 		"host case differs":                     {current: 1, session: SessionPullRequests{Created: []string{"https://GitHub.com/moutansos/op/pull/12"}}, want: 12},
 		"created ones closed":                   {current: 1, session: SessionPullRequests{Created: []string{base + "40"}}},
+		"created ones closed, other mentioned":  {current: -1, session: SessionPullRequests{Created: []string{base + "40"}, Mentioned: []string{base + "12"}}},
+		"created elsewhere, other mentioned":    {current: 1, session: SessionPullRequests{Created: []string{"https://github.com/other/repo/pull/3"}, Mentioned: []string{base + "12"}}, want: 12},
 		"created in another repository":         {current: 1, session: SessionPullRequests{Created: []string{"https://github.com/other/repo/pull/12"}}, want: 9},
 		"mentioned over the checked-out branch": {current: 1, session: SessionPullRequests{Mentioned: []string{base + "12"}}, want: 12},
 		"checked-out branch also mentioned":     {current: 1, session: SessionPullRequests{Mentioned: []string{base + "12", base + "9"}}, want: 9},

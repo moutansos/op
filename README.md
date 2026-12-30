@@ -391,7 +391,8 @@ another tab. While the pull requests load, the popup reads the focused tab's ses
 3. Otherwise the checked-out branch's.
 
 The checked-out branch also decides when the tab has no title yet, when several sessions in the
-repository share its title, or when the session cannot be read within three seconds.
+repository share its title, or when a session that created none cannot be read completely within
+three seconds.
 
 `op` installs the binding on the tmux server when it reconciles the managed session, next to the
 `prefix` + `A` agents list.
