@@ -176,9 +176,6 @@ func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, r *http
 	defer func() {
 		h.logTerminal(r, "terminal closed", "pane", hello.PaneID, "duration", time.Since(started).Round(time.Second))
 	}()
-	if err := conn.Write(setup, websocket.MessageText, []byte("ready")); err != nil {
-		return &terminalEnd{websocket.StatusInternalError, "connection lost"}
-	}
 
 	ended := make(chan *terminalEnd, 3)
 	go func() { ended <- terminalInput(ctx, conn, terminal) }()
@@ -215,6 +212,9 @@ func terminalInput(ctx context.Context, conn *websocket.Conn, terminal Terminal)
 }
 
 func terminalOutput(ctx context.Context, conn *websocket.Conn, terminal Terminal) *terminalEnd {
+	if err := conn.Write(ctx, websocket.MessageText, []byte("ready")); err != nil {
+		return &terminalEnd{websocket.StatusInternalError, "connection lost"}
+	}
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := terminal.Read(buffer)
