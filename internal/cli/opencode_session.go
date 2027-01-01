@@ -34,6 +34,13 @@ type openCodeSession struct {
 	Time struct {
 		Updated float64 `json:"updated"`
 	} `json:"time"`
+
+	// binary is the CLI that found the session.
+	binary string
+	// focused reports that the pane title names this session and no other. An
+	// untitled tab or a shared title still gives a likely directory, but does
+	// not say whose pull requests to open.
+	focused bool
 }
 
 type openCodePane struct {
@@ -41,37 +48,42 @@ type openCodePane struct {
 	args                 []string
 }
 
-// openCodeSessionDirectory is the working directory of the OpenCode session
-// shown in the pane a checkout popup was opened from. A session can be moved
-// to another checkout, such as a worktree, while the TUI process stays in the
-// directory it started in, so the pane path alone names the wrong checkout.
-// It returns "" when the pane is not showing a session that can be found.
-func (r *runner) openCodeSessionDirectory(ctx context.Context, panePath string) string {
+// shownOpenCodeSession is the OpenCode session shown in the pane a checkout
+// popup was opened from, which is the focused tab's when the TUI has several.
+// A session can be moved to another checkout, such as a worktree, while the
+// TUI process stays in the directory it started in, so the pane path alone
+// names the wrong checkout. It returns a session without an ID when the pane
+// is not showing one that can be found.
+func (r *runner) shownOpenCodeSession(ctx context.Context, panePath string) openCodeSession {
 	paneID := strings.TrimSpace(r.options.LookupEnv("TMUX_PANE"))
 	if paneID == "" {
-		return ""
+		return openCodeSession{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, openCodeLookupTimeout)
 	defer cancel()
 	pane, ok := r.readOpenCodePane(ctx, paneID)
 	if !ok {
-		return ""
+		return openCodeSession{}
 	}
 	if pane.path == "" {
 		pane.path = panePath
 	}
 	binary := r.openCodeBinary(pane.command)
 	if binary == "" {
-		return ""
+		return openCodeSession{}
 	}
 	// op's harness starts sessions with --session, which names the session
 	// exactly as long as the TUI has not switched to another one since.
 	if id := openCodeSessionFlag(pane.args); id != "" {
 		if session, ok := r.getOpenCodeSession(ctx, binary, id); ok && openCodeTitleMatches(pane.title, session.Title) {
-			return session.Location.Directory
+			session.binary = binary
+			session.focused = strings.HasPrefix(pane.title, openCodeTitlePrefix)
+			return session
 		}
 	}
-	return r.findOpenCodeSessionByTitle(ctx, binary, pane)
+	session := r.findOpenCodeSessionByTitle(ctx, binary, pane)
+	session.binary = binary
+	return session
 }
 
 func (r *runner) readOpenCodePane(ctx context.Context, paneID string) (openCodePane, bool) {
@@ -128,10 +140,10 @@ func (r *runner) getOpenCodeSession(ctx context.Context, binary, id string) (ope
 // findOpenCodeSessionByTitle matches the pane title against session titles.
 // Titles are not unique, so only sessions in the pane's checkout or another
 // worktree of its repository count, and the most recently updated one wins.
-func (r *runner) findOpenCodeSessionByTitle(ctx context.Context, binary string, pane openCodePane) string {
+func (r *runner) findOpenCodeSessionByTitle(ctx context.Context, binary string, pane openCodePane) openCodeSession {
 	title, ok := strings.CutPrefix(pane.title, openCodeTitlePrefix)
 	if !ok || title == "" {
-		return ""
+		return openCodeSession{}
 	}
 	query := url.Values{}
 	query.Set("search", strings.TrimSuffix(title, "…"))
@@ -140,10 +152,11 @@ func (r *runner) findOpenCodeSessionByTitle(ctx context.Context, binary string, 
 		Data []openCodeSession `json:"data"`
 	}
 	if !r.openCodeAPI(ctx, binary, "/api/session?"+query.Encode(), &payload) {
-		return ""
+		return openCodeSession{}
 	}
 	paneRepository := ""
 	var best openCodeSession
+	matches := 0
 	for _, session := range payload.Data {
 		directory := session.Location.Directory
 		if directory == "" || !openCodeTitleMatches(pane.title, session.Title) {
@@ -159,11 +172,13 @@ func (r *runner) findOpenCodeSessionByTitle(ctx context.Context, binary string, 
 				continue
 			}
 		}
+		matches++
 		if best.ID == "" || session.Time.Updated > best.Time.Updated {
 			best = session
 		}
 	}
-	return best.Location.Directory
+	best.focused = matches == 1
+	return best
 }
 
 func (r *runner) openCodeAPI(ctx context.Context, binary, path string, target any) bool {

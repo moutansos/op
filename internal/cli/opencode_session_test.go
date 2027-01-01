@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,8 @@ type openCodeFixture struct {
 	paneArgs   []string
 	repos      map[string]string // checkout -> git common directory
 	sessions   []openCodeSession
+	messages   map[string][][]map[string]any // session ID -> pages, newest first
+	failPage   int                           // message page that fails, from 1
 	apiCalls   []string
 	unexpected []string
 }
@@ -68,6 +71,9 @@ func (f *openCodeFixture) run(_ context.Context, name string, args []string, std
 	case "opencode2":
 		path := args[2]
 		f.apiCalls = append(f.apiCalls, path)
+		if id, query, found := strings.Cut(strings.TrimPrefix(path, "/api/session/"), "/message?"); found {
+			return f.writeMessages(id, query, stdout)
+		}
 		if id, found := strings.CutPrefix(path, "/api/session/"); found {
 			for _, s := range f.sessions {
 				if s.ID == id {
@@ -92,6 +98,35 @@ func (f *openCodeFixture) run(_ context.Context, name string, args []string, std
 	}
 	f.unexpected = append(f.unexpected, name)
 	return errors.New("unexpected command")
+}
+
+// writeMessages serves a page of messages. Like OpenCode, it rejects an order
+// next to a cursor and returns a next cursor for every page with messages.
+func (f *openCodeFixture) writeMessages(id, query string, stdout io.Writer) error {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return err
+	}
+	page := 0
+	if cursor := values.Get("cursor"); cursor != "" {
+		if values.Has("order") {
+			return errors.New("order next to a cursor")
+		}
+		if page, err = strconv.Atoi(cursor); err != nil {
+			return err
+		}
+	} else if values.Get("order") != "desc" {
+		return errors.New("messages must be read newest first")
+	}
+	if page+1 == f.failPage {
+		return errors.New("messages unavailable")
+	}
+	if page >= len(f.messages[id]) {
+		return json.NewEncoder(stdout).Encode(map[string]any{"data": []any{}, "cursor": map[string]any{"next": nil}})
+	}
+	return json.NewEncoder(stdout).Encode(map[string]any{
+		"data": f.messages[id][page], "cursor": map[string]any{"next": strconv.Itoa(page + 1)},
+	})
 }
 
 func (f *openCodeFixture) open(t *testing.T, command string) *testRuntime {
@@ -160,8 +195,8 @@ func TestPullRequestsPreferOpenCodeSessionFlag(t *testing.T) {
 	if runtime.prDirectory != "/worktrees/op-fix" {
 		t.Fatalf("directory = %q, want the --session session", runtime.prDirectory)
 	}
-	if len(fixture.apiCalls) != 1 {
-		t.Fatalf("api calls = %q, want only the session lookup", fixture.apiCalls)
+	if len(fixture.apiCalls) != 2 || fixture.apiCalls[0] != "/api/session/ses_flagged" || !strings.HasPrefix(fixture.apiCalls[1], "/api/session/ses_flagged/message?") {
+		t.Fatalf("api calls = %q, want only the session and its messages", fixture.apiCalls)
 	}
 }
 

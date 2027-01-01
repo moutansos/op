@@ -232,7 +232,7 @@ func (r *runner) runProjectMenu(ctx context.Context, service Service, project do
 		case chooseAnotherProjectID:
 			return r.chooseProjectToOpen(ctx, service)
 		case pullRequestsID:
-			return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path))
+			return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(project.Path), nil)
 		case issuesID:
 			return r.options.RunIssuesTUI(ctx, project.Path)
 		case ciID:
@@ -313,6 +313,7 @@ func (r *runner) runAgents(ctx context.Context, args []string) error {
 func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []string) error {
 	usage := func() { fmt.Fprintf(r.options.Stdout, "Usage: op %s [--directory DIR]\n", command) }
 	var directory string
+	var session openCodeSession
 	positionals, err := parseFlags(command, args, map[string]optionKind{"--directory": valueOption}, usage, func(set *flag.FlagSet) {
 		set.StringVar(&directory, "directory", "", "checkout directory")
 	})
@@ -326,7 +327,7 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 		return domain.ResourceError(domain.ErrorCodeDependency, "cli.dependencies", "git", "git executable was not found in PATH", err)
 	}
 	if directory == "" {
-		directory, err = r.checkoutDirectory(ctx)
+		directory, session, err = r.checkoutDirectory(ctx)
 		if err != nil {
 			return err
 		}
@@ -337,7 +338,9 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 	if command == issuesID {
 		return r.options.RunIssuesTUI(ctx, directory)
 	}
-	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory))
+	return r.options.RunPullRequestTUI(ctx, r.options.NewPullRequestService(directory), func(ctx context.Context) tui.SessionPullRequests {
+		return r.openCodePullRequests(ctx, session)
+	})
 }
 
 // checkoutDirectory is the working directory, unless a checkout popup recorded
@@ -350,10 +353,11 @@ func (r *runner) runCheckoutViewer(ctx context.Context, command string, args []s
 // repository. The project window's checkout is next. An agent session can be
 // showing that checkout while its process is not inside a repository. Rex starts
 // the popup in the pane path itself, so there only the project is looked up.
-func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
+// The OpenCode session is returned too; it has no ID when none was found.
+func (r *runner) checkoutDirectory(ctx context.Context) (string, openCodeSession, error) {
 	cwd, err := r.options.Getwd()
 	if err != nil {
-		return "", domain.NewError(domain.ErrorCodeInternal, "cli.checkout", "read working directory", err)
+		return "", openCodeSession{}, domain.NewError(domain.ErrorCodeInternal, "cli.checkout", "read working directory", err)
 	}
 	pane := strings.TrimSpace(r.options.LookupEnv(tmux.PanePathEnv))
 	project := strings.TrimSpace(r.options.LookupEnv(tmux.ProjectPathEnv))
@@ -361,19 +365,19 @@ func (r *runner) checkoutDirectory(ctx context.Context) (string, error) {
 		if r.multiplexer() == domain.ProjectOpenModeRex && !r.insideGitRepository(ctx, cwd) {
 			if service, err := r.getService(ctx); err == nil {
 				if current, found, err := service.ResolveCurrentProject(ctx); err == nil && found {
-					return current.Path, nil
+					return current.Path, openCodeSession{}, nil
 				}
 			}
 		}
-		return cwd, nil
+		return cwd, openCodeSession{}, nil
 	}
-	session := r.openCodeSessionDirectory(ctx, pane)
-	for _, candidate := range checkoutCandidates(session, pane, cwd, project) {
+	session := r.shownOpenCodeSession(ctx, pane)
+	for _, candidate := range checkoutCandidates(session.Location.Directory, pane, cwd, project) {
 		if r.insideGitRepository(ctx, candidate) {
-			return candidate, nil
+			return candidate, session, nil
 		}
 	}
-	return cwd, nil
+	return cwd, session, nil
 }
 
 // checkoutCandidates returns the non-empty directories in order, without
