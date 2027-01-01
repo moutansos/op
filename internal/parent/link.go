@@ -382,16 +382,16 @@ func (c *channel) connect(ctx context.Context, credential string, server *http.S
 		case <-ctx.Done():
 			// Let requests in progress finish, then tell the parent this was
 			// deliberate. Shutdown can outlast its context on a stalled
-			// connection, which then gets no goodbye.
+			// connection.
 			shutdown, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 			defer cancel()
 			finished := make(chan struct{})
 			go func() { defer close(finished); _ = server.Shutdown(shutdown) }()
 			select {
 			case <-finished:
-				stream.sayGoodbye()
 			case <-shutdown.Done():
 			}
+			stream.sayGoodbye()
 			return ctx.Err()
 		case <-session.CloseChan():
 		case <-served:

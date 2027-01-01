@@ -498,7 +498,10 @@ server keeps serving.`)
 		refreshGitStatusInBackground(runCtx, service)
 		err = r.serveRuntime(runCtx, service, nil)
 	}
-	if !restarting.Load() || serveCtx.Err() != nil || (err != nil && !errors.Is(err, context.Canceled)) {
+	// A request that outlasts the shutdown limit is cut off; it must not turn a
+	// restart into an exit.
+	stopped := err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if !restarting.Load() || serveCtx.Err() != nil || !stopped {
 		stopRequests()
 		return err
 	}

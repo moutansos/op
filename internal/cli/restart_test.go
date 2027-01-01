@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -274,6 +277,75 @@ func TestServeReexecsAfterReplacementPassesCheck(t *testing.T) {
 	}
 	if reexecs != 1 {
 		t.Fatalf("reexecs = %d", reexecs)
+	}
+}
+
+func TestServeReexecsWhenARequestOutlastsShutdown(t *testing.T) {
+	previous := shutdownTimeout
+	shutdownTimeout = 100 * time.Millisecond
+	defer func() { shutdownTimeout = previous }()
+
+	delivering, release := make(chan struct{}), make(chan struct{})
+	webhook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(delivering)
+		<-release
+	}))
+	defer webhook.Close()
+	defer close(release)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+
+	runtime := newTestRuntime()
+	options := runtime.options()
+	options.Stderr = io.Discard // the cut-off request still logs
+	load := options.LoadConfig
+	options.LoadConfig = func(path string) (config.LoadResult, error) {
+		result, err := load(path)
+		result.Config.Server.Listen = address
+		result.Config.Notifications.Enabled = true
+		result.Config.Notifications.Ingest.Enabled = true
+		result.Config.Notifications.Providers = []config.NotificationProviderConfig{{Type: "webhook", Enabled: true, URL: webhook.URL}}
+		return result, err
+	}
+	requests := make(chan os.Signal, 1)
+	options.RestartRequests = func() (<-chan os.Signal, func()) { return requests, func() {} }
+	options.CheckReplacement = func(context.Context) error { return nil }
+	reexecs := 0
+	options.Reexec = func() error { reexecs++; return nil }
+	options.RunServer = func(ctx context.Context, service domain.Service, serverOptions server.Options) error {
+		go func() {
+			for range 200 {
+				request, _ := http.NewRequest(http.MethodPost, "http://"+address+"/v1/notify", strings.NewReader(`{"type":"idle","sessionId":"one"}`))
+				request.Header.Set("Authorization", "Bearer "+serverOptions.Token)
+				request.Header.Set("Content-Type", "application/json")
+				if response, err := http.DefaultClient.Do(request); err == nil {
+					body, _ := io.ReadAll(response.Body)
+					response.Body.Close()
+					t.Errorf("notify answered early: %s %s", response.Status, body)
+					return
+				}
+				select {
+				case <-delivering:
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}()
+		go func() { <-delivering; requests <- os.Interrupt }()
+		err := runServer(ctx, service, serverOptions)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("runServer = %v, want the shutdown limit", err)
+		}
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if code := Run(ctx, []string{"serve"}, options); code != 0 || reexecs != 1 {
+		t.Fatalf("exit = %d, reexecs = %d", code, reexecs)
 	}
 }
 

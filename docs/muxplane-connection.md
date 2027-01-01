@@ -103,6 +103,8 @@ agent session if given, and every request that is not a `GET` or `HEAD`.
 - op opens `bulk` once `interactive` is up. They reconnect separately, and losing
   `bulk` leaves the machine connected.
 - Both sides send yamux keepalives every 15 seconds.
+- On `bulk`, op ends a response when muxplane reads none of it for 2 minutes. The
+  response is then visibly incomplete.
 - The newest connection for a machine and channel wins. muxplane closes the older
   one with code 4409.
 - muxplane refuses a bad credential with HTTP 401 or 403, and ends a live

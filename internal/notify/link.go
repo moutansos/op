@@ -24,7 +24,9 @@ type Link struct {
 // than that to notice, so leave them time to see the fallback succeed.
 const linkTimeout = 2 * time.Second
 
-const fallbackTimeout = 15 * time.Second
+// A delivery outlives its hook, and op restart waits for it. Both attempts
+// together must end well within the server's ten-second shutdown limit.
+const fallbackTimeout = 5 * time.Second
 
 type linkProvider struct {
 	webhook  webhookProvider

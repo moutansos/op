@@ -125,3 +125,28 @@ func TestFallbackSurvivesAHookThatGivesUp(t *testing.T) {
 		t.Fatal("the fallback did not deliver")
 	}
 }
+
+type deadlineProvider struct{ remaining time.Duration }
+
+func (p *deadlineProvider) Type() string { return "webhook" }
+
+func (p *deadlineProvider) Send(ctx context.Context, _ Notification) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		p.remaining = time.Until(deadline)
+	}
+	return nil
+}
+
+func TestDeliveryEndsBeforeTheShutdownLimit(t *testing.T) {
+	fallback := &deadlineProvider{}
+	link := &linkProvider{webhook: webhookProvider{
+		client: &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) { return nil, errors.New("down") }), Timeout: linkTimeout},
+		url:    "http://muxplane/notify", method: http.MethodPost,
+	}, fallback: []Provider{fallback}}
+	if err := link.Send(context.Background(), Notification{Type: TypeIdle, SessionID: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if fallback.remaining <= 0 || linkTimeout+fallback.remaining > 8*time.Second {
+		t.Fatalf("a delivery may take %s + %s; op restart waits ten seconds", linkTimeout, fallback.remaining)
+	}
+}
