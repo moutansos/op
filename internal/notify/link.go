@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/url"
@@ -19,7 +20,11 @@ type Link struct {
 	Transport  http.RoundTripper
 }
 
-const linkTimeout = 10 * time.Second
+// Agent hooks give up after three seconds, and a dead connection takes longer
+// than that to notice, so leave them time to see the fallback succeed.
+const linkTimeout = 2 * time.Second
+
+const fallbackTimeout = 15 * time.Second
 
 type linkProvider struct {
 	webhook  webhookProvider
@@ -62,6 +67,11 @@ func origin(u *url.URL) string {
 func (p *linkProvider) Type() string { return "muxplane" }
 
 func (p *linkProvider) Send(ctx context.Context, notification Notification) error {
+	// The link may deliver a notification and lose the answer. The ID lets
+	// muxplane drop the fallback's copy.
+	notification.ID = rand.Text()
+	// Keep delivering if the hook that reported this hangs up.
+	ctx = context.WithoutCancel(ctx)
 	var failure error
 	// Quota alerts come from muxplane, so they are not sent back to it unless
 	// a provider asks for that.
@@ -73,6 +83,8 @@ func (p *linkProvider) Send(ctx context.Context, notification Notification) erro
 			return failure
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, fallbackTimeout)
+	defer cancel()
 	var failures []error
 	for _, provider := range p.fallback {
 		if err := provider.Send(ctx, notification); err != nil {

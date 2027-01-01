@@ -43,6 +43,9 @@ func (p *parentProvider) Send(ctx context.Context, notification Notification) er
 		"timestamp":        notification.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 		"hops":             notification.Hops + 1,
 	}
+	if notification.ID != "" {
+		body["id"] = notification.ID
+	}
 	if notification.Hostname != "" {
 		body["hostname"] = notification.Hostname
 	}

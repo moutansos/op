@@ -53,6 +53,8 @@ type Choice struct {
 }
 
 type Notification struct {
+	// ID is set only for delivery to muxplane, where a fallback may repeat one.
+	ID               string       `json:"-"`
 	Type             Type         `json:"type"`
 	Source           Source       `json:"source,omitempty"`
 	SessionID        string       `json:"sessionId"`

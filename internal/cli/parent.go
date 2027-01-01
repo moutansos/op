@@ -18,6 +18,8 @@ import (
 	"github.com/moutansos/op/internal/parent"
 )
 
+var errServeNotRunning = errors.New("op serve is not running")
+
 const parentStatusTimeout = 2 * time.Second
 
 func (r *runner) runParent(ctx context.Context, args []string) error {
@@ -104,7 +106,11 @@ func (r *runner) reportParentStatus(ctx context.Context) {
 	}
 	status, err := r.fetchParentStatus(ctx)
 	if err != nil {
-		fmt.Fprintf(r.options.Stdout, "muxplane %s: not connected; %v\n", r.config.Server.Parent.URL, err)
+		state := "state unknown"
+		if errors.Is(err, errServeNotRunning) {
+			state = "not connected"
+		}
+		fmt.Fprintf(r.options.Stdout, "muxplane %s: %s; %v\n", r.config.Server.Parent.URL, state, err)
 		if _, err := parent.ReadCredential(r.config.Server.Parent.CredentialFile); err != nil {
 			fmt.Fprintf(r.options.Stdout, "muxplane credential: %v\n", err)
 		}
@@ -143,7 +149,7 @@ func (r *runner) fetchParentStatus(ctx context.Context) (parent.Status, error) {
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := r.options.HTTPClient.Do(request)
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return parent.Status{}, errors.New("op serve is not running")
+		return parent.Status{}, errServeNotRunning
 	}
 	if err != nil {
 		return parent.Status{}, fmt.Errorf("ask op serve: %w", err)
@@ -173,7 +179,10 @@ func (r *runner) pollParentStatus(ctx context.Context) func() parent.Status {
 		for {
 			status, err := r.fetchParentStatus(ctx)
 			if err != nil {
-				status = parent.Status{State: parent.StateError, Detail: err.Error()}
+				status = parent.Status{State: parent.StateError, Detail: "state unknown: " + err.Error()}
+				if errors.Is(err, errServeNotRunning) {
+					status.Detail = err.Error()
+				}
 			} else if status.State == parent.StateDisabled {
 				status = parent.Status{State: parent.StateError, Detail: "run op restart to connect"}
 			}

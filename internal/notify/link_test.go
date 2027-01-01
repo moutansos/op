@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 type roundTripper func(*http.Request) (*http.Response, error)
@@ -77,5 +78,50 @@ func TestSameServer(t *testing.T) {
 		if got := sameServer(test.a, test.b); got != test.want {
 			t.Errorf("sameServer(%q, %q) = %v", test.a, test.b, got)
 		}
+	}
+}
+
+func TestFallbackSurvivesAHookThatGivesUp(t *testing.T) {
+	type delivery struct {
+		ID string `json:"id"`
+	}
+	direct := make(chan delivery, 1)
+	muxplane := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var got delivery
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		direct <- got
+	}))
+	defer muxplane.Close()
+	linked := make(chan delivery, 1)
+	service, err := New(Options{
+		Providers: []ProviderConfig{{Type: "webhook", URL: muxplane.URL}},
+		Link: &Link{URL: muxplane.URL, NotifyPath: "/notify", Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+			var got delivery
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			linked <- got
+			// A dead connection that has not been noticed yet.
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, hangUp := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer hangUp()
+	started := time.Now()
+	if err := service.Notifier.Send(ctx, Notification{Type: TypeIdle, SessionID: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("took %s; hooks wait three seconds", elapsed)
+	}
+	select {
+	case got := <-direct:
+		if first := <-linked; got.ID == "" || got.ID != first.ID {
+			t.Fatalf("fallback ID %q, link ID %q", got.ID, first.ID)
+		}
+	default:
+		t.Fatal("the fallback did not deliver")
 	}
 }

@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -52,6 +55,13 @@ func (h *Handler) parentRequest(w http.ResponseWriter, r *http.Request) {
 	proxy := httputil.ReverseProxy{
 		Transport:     h.options.Parent.Transport(name),
 		FlushInterval: -1,
+		ErrorLog:      h.errorLog(),
+		ModifyResponse: func(response *http.Response) error {
+			if response.Header.Get("Cache-Control") != "" {
+				w.Header().Del("Cache-Control")
+			}
+			return nil
+		},
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.Out.URL.Scheme, request.Out.URL.Host, request.Out.Host = "http", "muxplane", "muxplane"
 			request.Out.URL.Path = strings.TrimPrefix(request.In.URL.Path, parentRequestPrefix)
@@ -73,6 +83,14 @@ func (h *Handler) parentRequest(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// errorLog keeps net/http's own messages off a hosting dashboard's screen.
+func (h *Handler) errorLog() *log.Logger {
+	if h.options.Logger == nil {
+		return log.New(io.Discard, "", 0)
+	}
+	return slog.NewLogLogger(h.options.Logger.Handler(), slog.LevelWarn)
 }
 
 // fromThisMachine accepts loopback, and a connection to one of this machine's
@@ -99,21 +117,31 @@ func (h *Handler) parentHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		finished := false
+		// Deferred so an aborted request is logged too.
+		defer func() { h.logParentRequest(r, recorder.status, started, finished) }()
 		h.ServeHTTP(recorder, r.WithContext(context.WithValue(r.Context(), fromParentKey{}, true)))
-		machine := r.Header.Get(parent.CallerMachineHeader)
-		// muxplane polls constantly on its own behalf; that is not worth a line.
-		if h.options.Logger == nil || (machine == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
-			return
-		}
-		if machine == "" {
-			machine = "muxplane"
-		}
-		attributes := []any{"machine", clip(machine), "method", r.Method, "path", clip(r.URL.Path), "status", recorder.status, "duration", time.Since(started).Round(time.Millisecond)}
-		if session := r.Header.Get(parent.CallerSessionHeader); session != "" {
-			attributes = append(attributes, "session", clip(session))
-		}
-		h.options.Logger.Info("request through muxplane", attributes...)
+		finished = true
 	})
+}
+
+func (h *Handler) logParentRequest(r *http.Request, status int, started time.Time, finished bool) {
+	machine := r.Header.Get(parent.CallerMachineHeader)
+	// muxplane polls constantly on its own behalf; that is not worth a line.
+	if h.options.Logger == nil || (machine == "" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
+		return
+	}
+	if machine == "" {
+		machine = "muxplane"
+	}
+	attributes := []any{"machine", clip(machine), "method", r.Method, "path", clip(r.URL.Path), "status", status, "duration", time.Since(started).Round(time.Millisecond)}
+	if session := r.Header.Get(parent.CallerSessionHeader); session != "" {
+		attributes = append(attributes, "session", clip(session))
+	}
+	if !finished {
+		attributes = append(attributes, "aborted", true)
+	}
+	h.options.Logger.Info("request through muxplane", attributes...)
 }
 
 func clip(value string) string {
@@ -143,6 +171,7 @@ func (s *Server) parentServer(name parent.Channel) *http.Server {
 		Handler:           s.handler.parentHandler(),
 		ReadHeaderTimeout: s.options.ReadHeaderTimeout,
 		IdleTimeout:       s.options.IdleTimeout,
+		ErrorLog:          s.handler.errorLog(),
 	}
 	if name == parent.Interactive {
 		server.ReadTimeout, server.WriteTimeout = s.options.ReadTimeout, s.options.WriteTimeout

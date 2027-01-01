@@ -84,23 +84,31 @@ type credentialError struct{ err error }
 func (e *credentialError) Error() string { return e.err.Error() }
 func (e *credentialError) Unwrap() error { return e.err }
 
+// shutdownGrace must leave runServer time to stop within its own limit.
+const shutdownGrace = 3 * time.Second
+
 type timing struct {
 	minBackoff, maxBackoff time.Duration
 	rejectedRetry          time.Duration
 	replacedRetry          time.Duration
 	credentialPoll         time.Duration
 	keepAlive              time.Duration
-	stable                 time.Duration
+	// writeTimeout is how long a write or a keepalive reply may take. A full
+	// link delays both, so the bulk channel allows more.
+	writeTimeout, bulkWriteTimeout time.Duration
+	stable                         time.Duration
 }
 
 var defaultTiming = timing{
-	minBackoff:     time.Second,
-	maxBackoff:     time.Minute,
-	rejectedRetry:  5 * time.Minute,
-	replacedRetry:  time.Minute,
-	credentialPoll: 2 * time.Second,
-	keepAlive:      15 * time.Second,
-	stable:         30 * time.Second,
+	minBackoff:       time.Second,
+	maxBackoff:       time.Minute,
+	rejectedRetry:    5 * time.Minute,
+	replacedRetry:    time.Minute,
+	credentialPoll:   2 * time.Second,
+	keepAlive:        15 * time.Second,
+	writeTimeout:     10 * time.Second,
+	bulkWriteTimeout: time.Minute,
+	stable:           30 * time.Second,
 }
 
 // Options configures a Link.
@@ -223,6 +231,7 @@ func (c *channel) connected(transport *http.Transport) {
 
 func (c *channel) disconnected() {
 	c.mu.Lock()
+	c.state, c.detail = StateReconnecting, ""
 	c.transport, c.up = nil, make(chan struct{})
 	c.mu.Unlock()
 }
@@ -330,22 +339,23 @@ func (c *channel) connect(ctx context.Context, credential string, server *http.S
 	if err != nil {
 		return err
 	}
-	stream := &socket{Conn: websocket.NetConn(context.Background(), conn, websocket.MessageBinary), conn: conn}
+	socketCtx, abort := context.WithCancel(context.Background())
+	defer abort()
+	stream := &socket{Conn: websocket.NetConn(socketCtx, conn, websocket.MessageBinary), conn: conn, abort: abort, readEnded: make(chan struct{})}
 	config := yamux.DefaultConfig()
 	config.LogOutput = io.Discard
 	config.KeepAliveInterval = c.link.timing.keepAlive
+	config.ConnectionWriteTimeout = c.link.timing.writeTimeout
 	if c.name == Bulk {
-		// A full link delays pings as well as data.
-		config.ConnectionWriteTimeout = time.Minute
+		config.ConnectionWriteTimeout = c.link.timing.bulkWriteTimeout
 	}
 	session, err := yamux.Client(stream, config)
 	if err != nil {
 		_ = conn.CloseNow()
 		return err
 	}
-	defer session.Close()
 
-	listener := newStreamListener(session)
+	listener := newStreamListener(session, c.name == Bulk)
 	served := make(chan struct{})
 	go func() { defer close(served); _ = server.Serve(listener) }()
 	transport := &http.Transport{
@@ -357,6 +367,9 @@ func (c *channel) connect(ctx context.Context, credential string, server *http.S
 	c.connected(transport)
 	defer func() {
 		c.disconnected()
+		// Closing a stream can wait out the write timeout while the session is
+		// open, so end the session first.
+		_ = session.Close()
 		transport.CloseIdleConnections()
 		_ = server.Close()
 		<-served
@@ -368,19 +381,32 @@ func (c *channel) connect(ctx context.Context, credential string, server *http.S
 		select {
 		case <-ctx.Done():
 			// Let requests in progress finish, then tell the parent this was
-			// deliberate.
-			shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			// deliberate. Shutdown can outlast its context on a stalled
+			// connection, which then gets no goodbye.
+			shutdown, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 			defer cancel()
-			_ = server.Shutdown(shutdown)
-			stream.sayGoodbye()
+			finished := make(chan struct{})
+			go func() { defer close(finished); _ = server.Shutdown(shutdown) }()
+			select {
+			case <-finished:
+				stream.sayGoodbye()
+			case <-shutdown.Done():
+			}
 			return ctx.Err()
 		case <-session.CloseChan():
-			return stream.reason()
+		case <-served:
+			// Accepting a stream timed out. The session may recover, but that
+			// stream's request would never be answered.
 		case <-poll.C:
 			if c.credentialChanged(credential) {
 				return errCredentialChanged
 			}
+			continue
 		}
+		// Close waits for the reader, which may still be recording why the
+		// connection ended.
+		_ = session.Close()
+		return stream.reason()
 	}
 }
 
@@ -419,10 +445,24 @@ func (c *channel) dial(ctx context.Context, credential string) (*websocket.Conn,
 // which yamux does not expose, and closes without waiting for a dead peer.
 type socket struct {
 	net.Conn
-	conn *websocket.Conn
+	conn  *websocket.Conn
+	abort context.CancelFunc
 
-	mu  sync.Mutex
-	err error
+	mu          sync.Mutex
+	err         error
+	writeFailed bool
+	// readEnded closes once a read fails.
+	readEnded chan struct{}
+}
+
+func (s *socket) Write(p []byte) (int, error) {
+	n, err := s.Conn.Write(p)
+	if err != nil {
+		s.mu.Lock()
+		s.writeFailed = true
+		s.mu.Unlock()
+	}
+	return n, err
 }
 
 func (s *socket) Read(p []byte) (int, error) {
@@ -431,15 +471,33 @@ func (s *socket) Read(p []byte) (int, error) {
 		s.mu.Lock()
 		if s.err == nil {
 			s.err = err
+			close(s.readEnded)
 		}
 		s.mu.Unlock()
 	}
 	return n, err
 }
 
-func (s *socket) Close() error { return s.conn.CloseNow() }
+func (s *socket) Close() error {
+	s.mu.Lock()
+	writeFailed := s.writeFailed
+	s.mu.Unlock()
+	if writeFailed {
+		// The parent's close code may have arrived but not been read yet.
+		select {
+		case <-s.readEnded:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return s.conn.CloseNow()
+}
 
-func (s *socket) sayGoodbye() { _ = s.conn.Close(websocket.StatusGoingAway, "op is stopping") }
+// sayGoodbye gives a peer that may be gone one second to answer.
+func (s *socket) sayGoodbye() {
+	timer := time.AfterFunc(time.Second, s.abort)
+	defer timer.Stop()
+	_ = s.conn.Close(websocket.StatusGoingAway, "op is stopping")
+}
 
 func (s *socket) reason() error {
 	s.mu.Lock()
@@ -454,7 +512,7 @@ func (s *socket) reason() error {
 	if err == nil || errors.Is(err, io.EOF) {
 		return errors.New("muxplane closed the connection")
 	}
-	if errors.Is(err, net.ErrClosed) {
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) {
 		return errors.New("muxplane stopped responding")
 	}
 	return fmt.Errorf("connection lost: %w", err)
@@ -464,13 +522,14 @@ func (s *socket) reason() error {
 // open so an HTTP server can finish its requests.
 type streamListener struct {
 	session *yamux.Session
+	bulk    bool
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
 
-func newStreamListener(session *yamux.Session) *streamListener {
+func newStreamListener(session *yamux.Session, bulk bool) *streamListener {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &streamListener{session: session, ctx: ctx, cancel: cancel}
+	return &streamListener{session: session, bulk: bulk, ctx: ctx, cancel: cancel}
 }
 
 func (l *streamListener) Accept() (net.Conn, error) {
@@ -478,7 +537,29 @@ func (l *streamListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if l.bulk {
+		return &bulkStream{stream}, nil
+	}
 	return stream, nil
+}
+
+// bulkStream fails a write that makes no progress. Bulk responses have no
+// overall time limit, so an abandoned one would otherwise hold its handler.
+type bulkStream struct{ net.Conn }
+
+const bulkStall = 2 * time.Minute
+
+func (s *bulkStream) Write(p []byte) (int, error) {
+	written := 0
+	for written < len(p) {
+		_ = s.Conn.SetWriteDeadline(time.Now().Add(bulkStall))
+		n, err := s.Conn.Write(p[written:min(len(p), written+64<<10)])
+		written += n
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 func (l *streamListener) Close() error   { l.cancel(); return nil }

@@ -76,11 +76,14 @@ curl -H "Authorization: Bearer $OP_API_TOKEN" \
 ```
 
 The rest of the path goes to muxplane as this machine. Requests from other
-machines, or from muxplane itself, are refused. Add `X-Op-Channel: bulk` for
+machines, or from muxplane itself, are refused. A tunnel or proxy that ends on
+this machine looks local, so anyone who has the API token can use this through
+one. Add `X-Op-Channel: bulk` for
 large transfers. Without a connection the answer is 503.
 
 Notifications use the connection too. A `webhook` or `parent` provider aimed at
-the same muxplane becomes the fallback for when it cannot deliver.
+the same muxplane becomes the fallback for when it cannot deliver. Without a
+fallback, notifications sent while disconnected are dropped.
 
 ## Log
 
@@ -108,7 +111,9 @@ agent session if given, and every request that is not a `GET` or `HEAD`.
   `X-Op-Caller-Machine` and, if known, `X-Op-Caller-Session`, and removes any the
   caller sent. op ignores both on its listener.
 - op posts notifications to `/api/op/notify`, with the body of the `webhook`
-  provider. muxplane knows the machine from the connection.
+  provider plus an `id`. muxplane knows the machine from the connection. A fallback
+  webhook repeats the same `id`, because op cannot tell whether a notification
+  whose answer was lost had arrived; muxplane should ignore a repeated one.
 
 This replaces `server.state.parentUrl`, `parentEventsUrl`, and `parentToken`,
 which posted snapshots and listened for commands. Those settings are ignored with

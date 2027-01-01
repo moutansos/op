@@ -41,7 +41,12 @@ func connectURL(raw string) (string, error) {
 	if err := ValidateURL(raw); err != nil {
 		return "", fmt.Errorf("parent URL %w", err)
 	}
-	return strings.TrimRight(raw, "/") + ConnectPath, nil
+	// String lowercases the scheme, which dialClient relies on.
+	parsed, err := url.Parse(strings.TrimRight(raw, "/") + ConnectPath)
+	if err != nil {
+		return "", err
+	}
+	return parsed.String(), nil
 }
 
 // dialClient makes the WebSocket handshake. Over plain HTTP it checks the
