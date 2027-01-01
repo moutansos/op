@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/moutansos/op/internal/config"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/parent"
+	"github.com/moutansos/op/internal/parent/parenttest"
 	"github.com/moutansos/op/internal/server"
 	"github.com/moutansos/op/internal/tui"
 )
@@ -147,62 +148,126 @@ func TestDashboardServerFailureCancelsUI(t *testing.T) {
 	}
 }
 
-func TestDashboardParentLinkWithoutLocalListener(t *testing.T) {
-	events := make(chan struct{})
-	parent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/op/state" {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer parent-token" {
-			t.Errorf("missing parent token: %s", r.Header.Get("Authorization"))
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		flusher.Flush()
-		select {
-		case events <- struct{}{}:
-		default:
-		}
-		<-r.Context().Done()
-	}))
-	defer parent.Close()
-	runtime := newTestRuntime()
-	options := runtime.options()
-	load := options.LoadConfig
-	options.LoadConfig = func(path string) (config.LoadResult, error) {
-		result, err := load(path)
-		result.Config.Server.Enabled = false
-		result.Config.Server.State.ParentURL = parent.URL + "/v1/op/state"
-		result.Config.Server.State.ParentToken = "parent-token"
-		return result, err
+func TestDashboardShowsTheMuxplaneConnection(t *testing.T) {
+	credential := filepath.Join(t.TempDir(), "credential")
+	if err := parent.WriteCredential(credential, "machine-secret"); err != nil {
+		t.Fatal(err)
 	}
-	var status func() tui.ParentLink
-	options.RunTUI = func(ctx context.Context, _ domain.Service, opts tui.Options) error {
-		status = opts.ParentStatus
+	muxplane := parenttest.New(t, "machine-secret", nil)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	configure := func(hosting bool) (*testRuntime, Options) {
+		runtime := newTestRuntime()
+		options := runtime.options()
+		load := options.LoadConfig
+		options.LoadConfig = func(path string) (config.LoadResult, error) {
+			result, err := load(path)
+			result.Config.Server.Enabled = hosting
+			result.Config.Server.Listen = address
+			result.Config.Server.Parent = config.ParentConfig{URL: muxplane.URL, CredentialFile: credential}
+			return result, err
+		}
+		options.RunServer = runServer
+		options.HTTPClient = http.DefaultClient
+		return runtime, options
+	}
+	connected := func(status func() tui.ParentLink) {
+		t.Helper()
 		if status == nil {
-			t.Fatal("dashboard missing parent status callback")
+			t.Fatal("dashboard has no connection indicator")
 		}
-		select {
-		case <-events:
-		case <-time.After(2 * time.Second):
-			t.Fatal("parent SSE was not subscribed")
+		parenttest.Eventually(t, "the connected indicator", func() bool { return status().State == "connected" })
+	}
+	owner, options := configure(true)
+	options.RunTUI = func(_ context.Context, _ domain.Service, hosting tui.Options) error {
+		connected(hosting.ParentStatus)
+		// A dashboard that does not host the server reads the host's state
+		// instead of opening a second connection that would replace it.
+		other, otherOptions := configure(false)
+		otherOptions.RunTUI = func(_ context.Context, _ domain.Service, watching tui.Options) error {
+			connected(watching.ParentStatus)
+			return nil
 		}
-		deadline := time.After(2 * time.Second)
-		for status().State != "connected" {
-			select {
-			case <-deadline:
-				t.Fatalf("status = %+v", status())
-			case <-time.After(10 * time.Millisecond):
+		if code := Run(context.Background(), []string{"dashboard"}, otherOptions); code != 0 {
+			t.Errorf("exit %d: %s", code, other.stderr.String())
+		}
+		for _, args := range [][]string{{"parent", "status"}, {"serve", "--check"}} {
+			runtime, options := configure(false)
+			if code := Run(context.Background(), args, options); code != 0 {
+				t.Errorf("%v: exit %d: %s", args, code, runtime.stderr.String())
+			}
+			if !strings.Contains(runtime.stdout.String(), muxplane.URL+": connected since") {
+				t.Errorf("%v printed %q", args, runtime.stdout.String())
+			}
+			if args[0] == "parent" && !strings.Contains(runtime.stdout.String(), "instance ID: test-instance") {
+				t.Errorf("status lacks the instance ID: %q", runtime.stdout.String())
 			}
 		}
 		return nil
 	}
 	if code := Run(context.Background(), []string{"dashboard"}, options); code != 0 {
+		t.Fatalf("exit %d: %s", code, owner.stderr.String())
+	}
+	if got := muxplane.Attempts(parent.Interactive); got != 1 {
+		t.Fatalf("connections = %d, want 1", got)
+	}
+}
+
+func TestParentStatusWithoutAServer(t *testing.T) {
+	runtime := newTestRuntime()
+	options := runtime.options()
+	options.HTTPClient = http.DefaultClient
+	load := options.LoadConfig
+	options.LoadConfig = func(path string) (config.LoadResult, error) {
+		result, err := load(path)
+		result.Config.Server.Listen = "127.0.0.1:1"
+		result.Config.Server.Parent = config.ParentConfig{URL: "https://muxplane.example", CredentialFile: filepath.Join(t.TempDir(), "none")}
+		return result, err
+	}
+	// A problem with the connection must not stop op serve from starting.
+	if code := Run(context.Background(), []string{"serve", "--check"}, options); code != 0 {
 		t.Fatalf("exit %d: %s", code, runtime.stderr.String())
 	}
-	if runtime.serverCalls != 0 {
-		t.Fatalf("unexpected local listener: %d", runtime.serverCalls)
+	for _, want := range []string{"configuration OK", "op serve is not running", "op parent set-credential"} {
+		if !strings.Contains(runtime.stdout.String(), want) {
+			t.Errorf("output lacks %q: %s", want, runtime.stdout.String())
+		}
+	}
+}
+
+func TestSetParentCredential(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "op", "credential")
+	run := func(stdin string, args ...string) (int, *testRuntime) {
+		runtime := newTestRuntime()
+		runtime.stdin = strings.NewReader(stdin)
+		options := runtime.options()
+		load := options.LoadConfig
+		options.LoadConfig = func(explicit string) (config.LoadResult, error) {
+			result, err := load(explicit)
+			result.Config.Server.Parent.CredentialFile = path
+			return result, err
+		}
+		return Run(context.Background(), append([]string{"parent", "set-credential"}, args...), options), runtime
+	}
+	if code, _ := run("", "machine-secret"); code != 2 {
+		t.Fatalf("credential argument: exit %d", code)
+	}
+	if code, _ := run("\n"); code == 0 {
+		t.Fatal("stored an empty credential")
+	}
+	code, runtime := run("machine-secret\n")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, runtime.stderr.String())
+	}
+	if got, err := parent.ReadCredential(path); err != nil || got != "machine-secret" {
+		t.Fatalf("stored %q, %v", got, err)
+	}
+	if strings.Contains(runtime.stdout.String()+runtime.stderr.String(), "machine-secret") {
+		t.Fatal("credential printed")
 	}
 }
 

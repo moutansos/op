@@ -5,13 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,22 +20,13 @@ import (
 const maxNativeSessions = 1024
 
 type Tracker struct {
-	service     domain.Service
-	options     Options
-	mu          sync.Mutex
-	snapshot    Snapshot
-	native      map[string]Agent
-	paneAgents  []Agent
-	pending     chan []byte
-	client      *http.Client
-	sseClient   *http.Client
-	running     bool
-	link        Link
-	seenIDs     map[string]struct{}
-	seenOrder   []string
-	lastEvent   string
-	lastPushAt  time.Time
-	lastPushErr string
+	service    domain.Service
+	options    Options
+	mu         sync.Mutex
+	snapshot   Snapshot
+	native     map[string]Agent
+	paneAgents []Agent
+	running    bool
 }
 
 func New(service domain.Service, options Options) (*Tracker, error) {
@@ -60,31 +48,14 @@ func New(service domain.Service, options Options) (*Tracker, error) {
 	if options.StaleAfter == 0 {
 		options.StaleAfter = 2 * time.Minute
 	}
-	if options.ParentURL != "" {
-		if err := validateParentEndpoint("parent URL", options.ParentURL); err != nil {
-			return nil, err
-		}
-	}
-	eventsURL, err := ResolveEventsURL(options.ParentURL, options.ParentEventsURL)
-	if err != nil {
-		return nil, err
-	}
-	options.ParentEventsURL = eventsURL
 	var epoch [16]byte
 	if _, err := rand.Read(epoch[:]); err != nil {
 		return nil, err
 	}
 	t := &Tracker{
-		service:   service,
-		options:   options,
-		native:    make(map[string]Agent),
-		pending:   make(chan []byte, 1),
-		seenIDs:   make(map[string]struct{}),
-		client:    &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		sseClient: &http.Client{Timeout: 0, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{ResponseHeaderTimeout: 15 * time.Second, IdleConnTimeout: 0}},
-	}
-	if eventsURL != "" {
-		t.link = Link{State: LinkConnecting, EventsURL: eventsURL, Detail: "connecting to parent"}
+		service: service,
+		options: options,
+		native:  make(map[string]Agent),
 	}
 	hostname, _ := os.Hostname()
 	t.snapshot = Snapshot{Version: 1, InstanceID: options.InstanceID, Hostname: hostname, Epoch: hex.EncodeToString(epoch[:])}
@@ -106,12 +77,6 @@ func (t *Tracker) Run(ctx context.Context) error {
 	t.running = true
 	t.mu.Unlock()
 	go t.sampleLoop(ctx)
-	if t.options.ParentURL != "" {
-		go t.forward(ctx)
-	}
-	if t.options.ParentEventsURL != "" {
-		go t.subscribe(ctx)
-	}
 	heartbeat := time.NewTicker(t.options.HeartbeatInterval)
 	defer heartbeat.Stop()
 	for {
@@ -439,22 +404,6 @@ func (t *Tracker) refreshLocked(now time.Time) {
 	t.snapshot.Agents.Data = agents
 }
 
-// Connection returns the current outbound parent link. It is safe before Run.
-func (t *Tracker) Connection() Link {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	link := t.link
-	if t.options.ParentURL == "" {
-		return Link{}
-	}
-	link.EventsURL = t.options.ParentEventsURL
-	link.LastPush = t.lastPushAt
-	if t.lastPushErr != "" && link.State == LinkConnected {
-		link.Detail = "push failed: " + t.lastPushErr
-	}
-	return link
-}
-
 // Snapshot returns an isolated copy. Freshness is evaluated at read time even
 // before Run starts or after it stops; reads do not increment the revision.
 func (t *Tracker) Snapshot() Snapshot {
@@ -491,21 +440,4 @@ func (t *Tracker) publishLocked(now time.Time) {
 	t.refreshLocked(now)
 	t.snapshot.Revision++
 	t.snapshot.CapturedAt = now
-	if t.options.ParentURL == "" {
-		return
-	}
-	e := Envelope{Version: 1, InstanceID: t.options.InstanceID, Epoch: t.snapshot.Epoch, Sequence: t.snapshot.Revision, EventID: t.id(t.snapshot.Epoch, strconv.FormatUint(t.snapshot.Revision, 10)), OccurredAt: now, Type: "state.snapshot", Payload: t.snapshot}
-	data, err := json.Marshal(e)
-	if err != nil {
-		return
-	}
-	select {
-	case t.pending <- data:
-	default:
-		select {
-		case <-t.pending:
-		default:
-		}
-		t.pending <- data
-	}
 }

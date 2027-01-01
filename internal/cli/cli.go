@@ -459,6 +459,7 @@ Commands:
   config                            Open the configuration file in the editor
   service install|uninstall|start|stop|restart|status|logs
                                     Manage op serve as a systemd user service
+  parent status|set-credential      Show or set up the connection to muxplane
   notify install-claude|install-grok|install-codex|install-copilot
                                     Install agent hook plugins for notifications
   rex install-keys                  Bind the project menu and pull requests in Rex

@@ -1,10 +1,13 @@
-# Parent orchestrator synchronization
+# Instance state
 
 The dashboard (with `server.enabled: true`) and standalone `op serve` host the
 same HTTP API and sample the local catalog, managed tmux windows, and the existing
 agent detector independently of the dashboard. `GET /v1/state` returns the
 latest cached snapshot using the same bearer authentication as `/v1/projects`.
 Reading the endpoint does not advance the detector's temporal baseline.
+
+muxplane reads it over [the outgoing connection](muxplane-connection.md), with no
+API token.
 
 ## Configuration
 
@@ -18,8 +21,6 @@ Merge this example into your op configuration:
     "token": "replace-with-your-api-token",
     "state": {
       "instanceId": "workstation-main",
-      "parentUrl": "https://muxplane.example/v1/op/state",
-      "parentEventsUrl": "https://muxplane.example/v1/op/events",
       "refreshInterval": "2s",
       "heartbeatInterval": "10s",
       "staleAfter": "1m"
@@ -29,33 +30,17 @@ Merge this example into your op configuration:
 }
 ```
 
-Set `OP_PARENT_TOKEN` for the parent's bearer credential; it overrides
-`server.state.parentToken`. Incoming authentication uses the first non-empty
-value of `OP_API_TOKEN`, `server.token`, and the contents of `server.tokenFile`.
-The incoming token authenticates
-incoming op requests separately. `parentUrl` is the **complete snapshot POST
-endpoint**, implemented by muxplane, not an endpoint served by op. When it is
-set, op also opens an outbound SSE subscription to `parentEventsUrl` (default:
-the snapshot URL with a trailing `/state` replaced by `/events`, otherwise
-`/events` appended). Muxplane can send commands down that stream; op does not
-need an inbound port for parent control. If `parentUrl` is omitted, sampling
-and `GET /v1/state` remain available without forwarding. Existing notification
-providers, including the parent's `/v1/notify`, remain independently
-configured and retain their three-type notification contract.
-
-The dashboard shows a muxplane connection indicator whenever this process owns
-the parent link: connecting, connected, reconnecting, or error. Setting
-`parentUrl` without `server.enabled` still starts outbound snapshot posting and
-the SSE bus from the dashboard, without hosting the local HTTP API.
+Incoming authentication uses the first non-empty value of `OP_API_TOKEN`,
+`server.token`, and the contents of `server.tokenFile`.
 
 `server.enabled` controls dashboard hosting and defaults to false. Enable it to
 serve for the lifetime of the dashboard, including a dashboard started by
 `op --no-target`. Exiting the dashboard shuts down its listener and background
 work. `op serve` always hosts independently, regardless of `server.enabled`.
 Both modes share the same authentication, notification ingest, sampling, and
-parent forwarding configuration. If the configured address is already occupied,
+muxplane connection. If the configured address is already occupied,
 the dashboard prints a message and continues as a UI without starting its own
-sampler or forwarding runtime. A second standalone `op serve` reports the bind
+sampler or connection. A second standalone `op serve` reports the bind
 error. The dashboard does not take over later if that listener exits; restart it
 to take ownership. Use distinct ports and instance IDs for intentional separate
 servers.
@@ -64,41 +49,22 @@ Set a distinct `instanceId` for every concurrently running op instance. Without
 one, op generates a random identity once in the platform user configuration
 directory at `op/instance-id`. Preserve that file across restarts; do not copy it
 to another machine. Multiple instances under the same user need explicit unique
-IDs. Hostnames are display metadata, not identity.
+IDs. Hostnames are display metadata, not identity. `op parent status` prints the
+ID in use.
 
 Omitted/zero intervals default to 5 seconds for sampling, 30 seconds for
-heartbeats, and 2 minutes for staleness. Each dependency sample and outbound
-HTTP request has a 10-second timeout. Retries continue until success or shutdown,
-with backoff starting at 100 milliseconds and capped at 30 seconds. There is
-one in-flight event and one latest-only pending snapshot; redirects are rejected.
+heartbeats, and 2 minutes for staleness. A heartbeat advances `revision` and
+`capturedAt` even when sampling is stuck. Each dependency sample has a 10-second
+timeout.
 
-## Replacement protocol
+## Reading snapshots
 
-Each child-initiated POST carries a versioned `state.snapshot` event containing
-the full current state. This is also the initial synchronization and heartbeat
-contract. The parent should compare successive snapshots to discover catalog
-additions/updates/removals, opened/closed windows, and agent activity changes.
-It does not need to interpret terminal output. Samples can coalesce during an
-outage; this protocol reports reconcilable current state, not an audit history
-of every intermediate transition.
-
-The parent must authenticate incoming requests and bind each child credential
-to its permitted instance identity. Return a 2xx response only after accepting
-the event. Retried events keep the same ID and payload. Apply newer snapshots
-atomically, ignore duplicate or lower sequences within the same epoch, and
-replace the old instance state on a new epoch. A sequence gap is recoverable
-directly from the next full snapshot; the parent never needs to dial the child
-back. A child's epoch changes every process start, while its instance identity
-persists. Retire old epochs once replaced so late old-epoch traffic cannot
-resurrect stale entities. Only one live process may use an instance identity.
-
-Delivery runs separately from sampling and local operations, with bounded
-buffering and capped exponential backoff. Periodic full snapshots repair parent
-restarts even if earlier events were acknowledged. There is no durable event
-log. Shutdown cancels sampling, active requests, and retry waits; there is no
-guaranteed final offline message. The parent should mark an instance unreachable
-after missed heartbeats (allow at least three heartbeat intervals plus request
-time), retain its last state as stale, and avoid treating it as an empty catalog.
+Each snapshot is the full current state. Compare successive snapshots to find
+catalog changes, opened and closed windows, and agent activity changes. Replace
+all stored sections, including empty ones. `revision` only orders snapshots
+within one `epoch`; the epoch changes every time the process starts, while
+`instanceId` persists. Treat a machine that cannot be reached as stale, not as an
+empty catalog.
 
 ## Coverage and correlation
 
@@ -149,32 +115,7 @@ time), retain its last state as stale, and avoid treating it as an empty catalog
   virtual machine. A failed stats sample marks both sections stale and keeps
   `wsl`; only a successful native Linux sample removes it.
 
-## Command bus
-
-Op `GET`s `parentEventsUrl` as `text/event-stream` with the parent bearer token,
-`X-Op-Instance-Id`, and `Last-Event-ID` after reconnects. Muxplane should send
-periodic SSE comments as keepalives. 401/403 responses are treated as errors and
-retried with the same backoff cap as snapshot posting. Redirects are rejected.
-
-Command events are JSON in `data:` lines:
-
-```json
-{
-  "version": 1,
-  "instanceId": "workstation-main",
-  "eventId": "cmd-1",
-  "type": "command.open_project",
-  "payload": { "projectId": "catalog-id", "profile": "nvim", "newInstance": false }
-}
-```
-
-Supported types: `command.open_project`, `command.select_pane`, `command.ping`.
-`projectId` / `paneId` may be the namespaced state IDs or op catalog / native
-tmux IDs. Commands for a different `instanceId` are ignored. Duplicate `eventId`
-values are ignored. Successful opens appear in the next snapshot; op does not
-require muxplane to dial back.
-
-See `/openapi.json` for the snapshot and event schemas.
+See `/openapi.json` for the snapshot schema.
 
 ## Updating installed hooks
 

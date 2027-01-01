@@ -1,6 +1,5 @@
 // Package state maintains instance-local, full-replacement state snapshots.
-// Forwarding coalesces pending snapshots to the latest value; it is not an event
-// history. Receivers should deduplicate eventId and order sequence within epoch.
+// Readers should order revision within epoch and replace state on a new epoch.
 package state
 
 import (
@@ -15,36 +14,7 @@ type Options struct {
 	RefreshInterval   time.Duration
 	HeartbeatInterval time.Duration
 	StaleAfter        time.Duration
-	ParentURL         string
-	ParentEventsURL   string
-	ParentToken       string
 }
-
-// LinkState is the dashboard-facing parent connection state.
-type LinkState string
-
-const (
-	LinkDisabled     LinkState = ""
-	LinkConnecting   LinkState = "connecting"
-	LinkConnected    LinkState = "connected"
-	LinkReconnecting LinkState = "reconnecting"
-	LinkError        LinkState = "error"
-)
-
-// Link is the current outbound parent connection. Enabled when ParentURL is set.
-type Link struct {
-	State     LinkState `json:"state"`
-	Detail    string    `json:"detail,omitempty"`
-	EventsURL string    `json:"eventsUrl,omitempty"`
-	LastPush  time.Time `json:"lastPush,omitempty"`
-	LastEvent time.Time `json:"lastEvent,omitempty"`
-}
-
-const (
-	CommandOpenProject = "command.open_project"
-	CommandSelectPane  = "command.select_pane"
-	CommandPing        = "command.ping"
-)
 
 // Section retains its last successful data on error. Available means a sample
 // has succeeded at least once, not that the dependency is currently reachable.
@@ -130,15 +100,4 @@ type Agent struct {
 	ObservedAt      time.Time            `json:"observedAt"`
 	Stale           bool                 `json:"stale"`
 	Terminated      bool                 `json:"terminated"`
-}
-
-type Envelope struct {
-	Version    int       `json:"version"`
-	InstanceID string    `json:"instanceId"`
-	Epoch      string    `json:"epoch"`
-	Sequence   uint64    `json:"sequence"`
-	EventID    string    `json:"eventId"`
-	OccurredAt time.Time `json:"occurredAt"`
-	Type       string    `json:"type"`
-	Payload    Snapshot  `json:"payload"`
 }

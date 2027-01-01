@@ -41,6 +41,7 @@ func Expand(config *Config, options ExpandOptions) error {
 		value *string
 	}{
 		{field: "server.tokenFile", value: &config.Server.TokenFile},
+		{field: "server.parent.credentialFile", value: &config.Server.Parent.CredentialFile},
 		{field: "server.tlsCertFile", value: &config.Server.TLSCertFile},
 		{field: "server.tlsKeyFile", value: &config.Server.TLSKeyFile},
 		{field: "runs.directory", value: &config.Runs.Directory},

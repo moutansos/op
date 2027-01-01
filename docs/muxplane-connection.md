@@ -1,0 +1,115 @@
+# Muxplane connection
+
+`op serve` can open an outgoing connection to muxplane that carries requests in
+both directions. muxplane then uses this machine's `/v1` API without an open
+port, tunnel, or port-forward, and commands on this machine can make requests to
+muxplane. The local listener is unchanged, and nothing here runs unless
+`server.parent.url` is set.
+
+> **Connecting lets that muxplane run commands on this machine.** Its `/v1` API
+> opens projects, which runs their configured commands, and starts agents when
+> `runs.enabled` is on. muxplane decides which machines may ask for that; op does
+> not check again. Refusing requests without your approval is planned in
+> [#50](https://github.com/moutansos/op/issues/50). Until then, do not connect a
+> machine that needs that protection.
+
+## Setup
+
+1. Run `op parent status` and enroll the instance ID it prints in muxplane, which
+   gives you a credential for this machine.
+2. Store the credential. It is read from standard input, never an argument:
+
+   ```sh
+   op parent set-credential
+   ```
+
+3. Set muxplane's address and run `op restart`:
+
+   ```json
+   { "server": { "parent": { "url": "https://muxplane.example" } } }
+   ```
+
+`op parent status`, `op serve --check`, and the dashboard show the connection's
+state. The dashboard reads it from the running `op serve` when it does not host
+the server itself; only the process that owns the listener connects.
+
+## Credential
+
+The credential belongs to one machine. It is stored in
+`server.parent.credentialFile` (`~/.config/op/parent-credential` by default) with
+mode `0600`. op refuses a file other users can read; group read is allowed so a
+Kubernetes secret can be mounted for a non-root user. It is never read from the
+environment or passed to agents or commands. Agents running as the same user can
+still read the file: the machine is the boundary, not the agent.
+
+To replace it, run `op parent set-credential` again. A running `op serve`
+notices within seconds and reconnects.
+
+op sends the credential over plain HTTP only to loopback, private, link-local,
+and `100.64.0.0/10` addresses, checked against the address actually dialed. Use
+plain HTTP only on an encrypted private network. Redirects are not followed.
+
+## When it drops
+
+Local work is unaffected. op reconnects after 1 second, doubling to at most a
+minute, with jitter.
+
+| State          | Meaning                                                                    |
+| -------------- | -------------------------------------------------------------------------- |
+| `connecting`   | First attempt.                                                             |
+| `connected`    | Requests work both ways.                                                   |
+| `reconnecting` | Lost or not reachable yet. op keeps trying.                                |
+| `error`        | Needs attention, for example a rejected or missing credential. See below.  |
+
+A rejected credential is retried when the file changes, or every 5 minutes. If
+another op connects with the same credential, this one waits a minute before
+trying again.
+
+## Requests to muxplane
+
+Commands on this machine send requests through `op serve`, so they need only its
+API token:
+
+```sh
+curl -H "Authorization: Bearer $OP_API_TOKEN" \
+  http://127.0.0.1:8787/v1/parent/request/api/op/machines
+```
+
+The rest of the path goes to muxplane as this machine. Requests from other
+machines, or from muxplane itself, are refused. Add `X-Op-Channel: bulk` for
+large transfers. Without a connection the answer is 503.
+
+Notifications use the connection too. A `webhook` or `parent` provider aimed at
+the same muxplane becomes the fallback for when it cannot deliver.
+
+## Log
+
+op logs requests muxplane makes for another machine, with that machine's name and
+agent session if given, and every request that is not a `GET` or `HEAD`.
+
+## Protocol
+
+- `GET <url>/api/op/connect`, upgraded to a WebSocket with subprotocol
+  `op.yamux.v1`. muxplane must select it.
+- Headers: `Authorization: Bearer <credential>`, `X-Op-Instance-Id`,
+  `X-Op-Channel: interactive` or `bulk`, and `User-Agent: op/<version>`.
+- Binary messages carry a byte stream; message boundaries mean nothing. There is
+  no compression.
+- The stream is [yamux](https://github.com/hashicorp/yamux), with op as the yamux
+  client. Either side opens streams. Each is an ordinary HTTP/1.1 connection.
+- op opens `bulk` once `interactive` is up. They reconnect separately, and losing
+  `bulk` leaves the machine connected.
+- Both sides send yamux keepalives every 15 seconds.
+- The newest connection for a machine and channel wins. muxplane closes the older
+  one with code 4409.
+- muxplane refuses a bad credential with HTTP 401 or 403, and ends a live
+  connection whose credential was revoked with code 4401.
+- Requests to op need no API token. For another machine, muxplane sets
+  `X-Op-Caller-Machine` and, if known, `X-Op-Caller-Session`, and removes any the
+  caller sent. op ignores both on its listener.
+- op posts notifications to `/api/op/notify`, with the body of the `webhook`
+  provider. muxplane knows the machine from the connection.
+
+This replaces `server.state.parentUrl`, `parentEventsUrl`, and `parentToken`,
+which posted snapshots and listened for commands. Those settings are ignored with
+a warning. Read [`GET /v1/state`](orchestrator-state.md) instead.

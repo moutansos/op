@@ -228,8 +228,8 @@ dashboard status line, and in the API response's `warnings`.
 
 The dashboard contains Projects, System + Processes, Tmux, and Actions / Status sections. At least
 44 columns by 14 rows are required. Wide terminals use two columns, medium terminals stack the
-panels, and narrow or short terminals use tabs. When the dashboard hosts the local API or a parent
-link, notification and server logs stay off the screen: warnings and errors go to `dashboard.log`
+panels, and narrow or short terminals use tabs. When the dashboard hosts the local API,
+notification and server logs stay off the screen: warnings and errors go to `dashboard.log`
 in `$XDG_RUNTIME_DIR/op` (or `$XDG_CACHE_HOME/op/runtime` when the runtime directory is unset) so
 watcher output cannot overwrite the panels.
 
@@ -646,7 +646,7 @@ On WSL, `pwsh.exe` and `powershell.exe` are launched through Windows interop and
 `-NoExit -Command` wrapping. The Linux dashboard cannot run inside a Windows `.exe`
 shell, so that pane is wrapped with `sh` instead.
 `actions.guiEditors` controls whether the `code .` action is offered. Set `server.enabled`
-to true to host the authenticated API, state sampler, and parent forwarding inside the
+to true to host the authenticated API, state sampler, and muxplane connection inside the
 dashboard process. Set `server.token` in `config.json`, or use `OP_API_TOKEN` (highest
 precedence) or `server.tokenFile` (fallback). For independent hosting, invoke `op serve`
 or install the systemd user unit; standalone serving does not depend on `server.enabled`.
@@ -788,6 +788,10 @@ op notify install-grok
 op notify install-codex
 op notify install-copilot
 ```
+
+With a [muxplane connection](docs/muxplane-connection.md), notifications also go to muxplane over it,
+without a provider. A `webhook` or `parent` provider aimed at the same muxplane is then used only
+while that connection cannot deliver.
 
 Providers: `discord`, `msteams`, `webhook`, and `parent` (forwards a normalized payload to another
 `op serve` `/v1/notify`, preserving the child hostname and desktop URL).
@@ -1118,6 +1122,8 @@ conflicts.
 | `GET`  | `/v1/runs/{id}`               | Check a run now.                            |
 | `GET`  | `/v1/runs/{id}/output`        | A run's pane or OpenCode messages.          |
 | `DELETE` | `/v1/runs/{id}`             | Stop a run.                                 |
+| `GET`  | `/v1/parent`                  | State of the muxplane connection.           |
+| any    | `/v1/parent/request/{path}`   | Send a request to muxplane (local only).    |
 | `POST` | `/v1/notify`                  | Ingest a normalized notification.           |
 | `POST` | `/v1/claude-code/hook`        | Ingest a Claude Code hook payload.          |
 | `POST` | `/v1/grok-code/hook`          | Ingest a Grok hook payload.                 |
@@ -1268,7 +1274,7 @@ runs are classified by the same agent detector as the dashboard; with
 the session's activity, pending permissions, and questions from the service.
 
 The agent and anything it starts (a tmux server, the OpenCode service) do not
-get `OP_API_TOKEN` or `OP_PARENT_TOKEN` from op's environment. A Claude or
+get `OP_API_TOKEN` from op's environment. A Claude or
 Codex prompt is on the agent's command line for the whole run, where other
 local users can read it in the process list; do not put secrets in prompts.
 
@@ -1417,8 +1423,9 @@ dist/op version
 ```
 
 Without release ldflags, `op version` reports `dev`, `unknown`, and `unknown`.
-## Parent orchestrators
+## Muxplane
 
-`op serve` exposes authenticated, reconcilable project and agent state and can
-push full-state events to a parent such as muxplane. See
-[the synchronization protocol and configuration](docs/orchestrator-state.md).
+`op serve` can hold one outgoing connection to muxplane that carries requests in both directions, so
+this machine needs no open port. Anyone who controls that muxplane can run commands here. See
+[the connection](docs/muxplane-connection.md) for setup and the protocol, and
+[instance state](docs/orchestrator-state.md) for what `GET /v1/state` reports.

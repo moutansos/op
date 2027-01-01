@@ -74,13 +74,17 @@ type rawNotificationsIngestConfig struct {
 }
 
 type rawServerConfig struct {
-	Token       *string      `json:"token"`
-	State       *StateConfig `json:"state"`
-	Enabled     *bool        `json:"enabled"`
-	Listen      *string      `json:"listen"`
-	TokenFile   *string      `json:"tokenFile"`
-	TLSCertFile *string      `json:"tlsCertFile"`
-	TLSKeyFile  *string      `json:"tlsKeyFile"`
+	Token  *string      `json:"token"`
+	State  *StateConfig `json:"state"`
+	Parent *struct {
+		URL            *string `json:"url"`
+		CredentialFile *string `json:"credentialFile"`
+	} `json:"parent"`
+	Enabled     *bool   `json:"enabled"`
+	Listen      *string `json:"listen"`
+	TokenFile   *string `json:"tokenFile"`
+	TLSCertFile *string `json:"tlsCertFile"`
+	TLSKeyFile  *string `json:"tlsKeyFile"`
 }
 
 type rawActionsConfig struct {
@@ -302,6 +306,14 @@ func applyServer(target *ServerConfig, raw *rawServerConfig) {
 	if raw.State != nil {
 		target.State = *raw.State
 	}
+	if raw.Parent != nil {
+		if raw.Parent.URL != nil {
+			target.Parent.URL = *raw.Parent.URL
+		}
+		if raw.Parent.CredentialFile != nil {
+			target.Parent.CredentialFile = *raw.Parent.CredentialFile
+		}
+	}
 	if raw.Token != nil {
 		target.Token = *raw.Token
 	}
@@ -355,9 +367,11 @@ func unknownFieldWarnings(root map[string]json.RawMessage) []Warning {
 	collectObjectUnknown(notificationsObject(root["notifications"])["ingest"], "notifications.ingest", set("enabled"), &warnings)
 	collectObjectUnknown(notificationsObject(root["notifications"])["muxplane"], "notifications.muxplane", set("url", "machine"), &warnings)
 	collectArrayUnknown(notificationsObject(root["notifications"])["providers"], "notifications.providers", set("type", "enabled", "webhookUrl", "url", "method", "headers", "token", "maxHops", "timeout"), "", nil, &warnings)
-	collectObjectUnknown(root["server"], "server", set("enabled", "listen", "token", "tokenFile", "tlsCertFile", "tlsKeyFile", "state"), &warnings)
+	collectObjectUnknown(root["server"], "server", set("enabled", "listen", "token", "tokenFile", "tlsCertFile", "tlsKeyFile", "state", "parent"), &warnings)
 	var serverObject map[string]json.RawMessage
 	if json.Unmarshal(root["server"], &serverObject) == nil {
+		collectObjectUnknown(serverObject["parent"], "server.parent", set("url", "credentialFile"), &warnings)
+		collectRetiredParent(serverObject["state"], &warnings)
 		collectObjectUnknown(serverObject["state"], "server.state", set("instanceId", "parentUrl", "parentEventsUrl", "parentToken", "refreshInterval", "heartbeatInterval", "staleAfter"), &warnings)
 	}
 	collectObjectUnknown(root["actions"], "actions", set("guiEditors"), &warnings)
@@ -366,6 +380,24 @@ func unknownFieldWarnings(root map[string]json.RawMessage) []Warning {
 	collectArrayUnknown(root["customEntries"], "customEntries", set("name", "paths"), "paths", set("win", "linux"), &warnings)
 	collectArrayUnknown(root["customCommands"], "customCommands", set("name", "command", "runInPreferredShell", "global"), "", nil, &warnings)
 	return warnings
+}
+
+// collectRetiredParent reports settings of the snapshot and event protocol
+// that server.parent replaced.
+func collectRetiredParent(data json.RawMessage, warnings *[]Warning) {
+	var state map[string]json.RawMessage
+	if json.Unmarshal(data, &state) != nil {
+		return
+	}
+	for _, field := range []string{"parentUrl", "parentEventsUrl", "parentToken"} {
+		if value, ok := state[field]; ok && string(value) != `""` && string(value) != "null" {
+			*warnings = append(*warnings, Warning{
+				Code:    WarningDeprecatedField,
+				Path:    "server.state." + field,
+				Message: field + " is ignored; set server.parent.url and run op parent set-credential",
+			})
+		}
+	}
 }
 
 // collectAgentDefinitionUnknown reaches one level into the agents object because
