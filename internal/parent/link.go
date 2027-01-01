@@ -359,7 +359,13 @@ func (c *channel) connect(ctx context.Context, credential string, server *http.S
 	served := make(chan struct{})
 	go func() { defer close(served); _ = server.Serve(listener) }()
 	transport := &http.Transport{
-		DialContext:         func(context.Context, string, string) (net.Conn, error) { return session.Open() },
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			conn, err := session.Open()
+			if err != nil {
+				return nil, err
+			}
+			return &closingStream{conn}, nil
+		},
 		DisableCompression:  true,
 		MaxIdleConnsPerHost: 8,
 		IdleConnTimeout:     30 * time.Second,
@@ -533,14 +539,23 @@ func newStreamListener(session *yamux.Session, bulk bool) *streamListener {
 }
 
 func (l *streamListener) Accept() (net.Conn, error) {
-	stream, err := l.session.AcceptStreamWithContext(l.ctx)
+	accepted, err := l.session.AcceptStreamWithContext(l.ctx)
 	if err != nil {
 		return nil, err
 	}
 	if l.bulk {
-		return &bulkStream{stream}, nil
+		return &bulkStream{&closingStream{accepted}}, nil
 	}
-	return stream, nil
+	return &closingStream{accepted}, nil
+}
+
+// closingStream ends a waiting Read when closed, as a TCP connection does. yamux
+// alone leaves it waiting up to five minutes for the peer to close too.
+type closingStream struct{ net.Conn }
+
+func (s *closingStream) Close() error {
+	_ = s.Conn.SetReadDeadline(time.Unix(1, 0))
+	return s.Conn.Close()
 }
 
 // bulkStream fails a write that makes no progress. Bulk responses have no

@@ -4,6 +4,7 @@ package tmux
 
 import (
 	"context"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,58 @@ func readUntil(t *testing.T, terminal *Terminal, want string) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("terminal never drew %q", want)
+	}
+}
+
+func TestIntegrationTerminalPassesEarlyInputUnchanged(t *testing.T) {
+	manager, raw, _ := newDashboardIntegration(t)
+	ctx := context.Background()
+	// Print each key's code, as a program that reads raw keys sees it.
+	if _, err := raw.run(ctx, "new-window", "-d", "-t", "code", "-n", "keys", "stty raw -echo; echo waiting; dd bs=1 count=2 2>/dev/null | od -An -tu1; sleep 300"); err != nil {
+		t.Fatal(err)
+	}
+	windowID, err := raw.field(ctx, "code:keys", "window_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		screen, err := raw.run(ctx, "capture-pane", "-p", "-t", windowID)
+		if err == nil && strings.Contains(screen, "waiting") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pane is not ready: %q, %v", screen, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	terminal, err := Attach(ctx, manager.config, windowID, 100, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	// Enter and Ctrl-C, before tmux has set up the terminal.
+	if _, err := terminal.Write([]byte("\r\x03")); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, terminal) }()
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		screen, err := raw.run(ctx, "capture-pane", "-p", "-t", windowID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := strings.Fields(strings.TrimPrefix(strings.TrimSpace(screen), "waiting"))
+		if len(keys) >= 2 {
+			if keys[0] != "13" || keys[1] != "3" {
+				t.Fatalf("the program read %v, want 13 3", keys)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the program read only %v", keys)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

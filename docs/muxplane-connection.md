@@ -101,10 +101,10 @@ WebSocket:
 
 | Close code | Meaning                                                            |
 | ---------- | ------------------------------------------------------------------ |
-| `1000`     | Detached, or the tmux session ended.                               |
+| `1000`     | Detached, or op's tmux session ended.                              |
 | `1001`     | op is stopping or restarting. Reconnect.                           |
-| `1011`     | tmux or op failed.                                                 |
-| `4002`     | The first message or a resize was invalid.                         |
+| `1011`     | tmux or op failed, or the tmux server was killed.                  |
+| `4002`     | The first message or a resize was invalid, or none came in 10 s.   |
 | `4003`     | 16 terminals are already open.                                     |
 | `4004`     | The pane is not in op's tmux session. Herdr and Rex panes are not. |
 
@@ -114,6 +114,8 @@ the same session, and the window takes the size of whichever was used last.
 
 The pane is only where a terminal starts. Like any tmux client, it can switch to
 other windows and sessions on that tmux server and start programs as your user.
+tmux's suspend key (prefix, then Ctrl-Z) freezes a terminal, because there is no
+shell to resume it from. Close it and open another.
 
 op refuses requests with an `Origin` header, so a web page cannot open a terminal
 directly.

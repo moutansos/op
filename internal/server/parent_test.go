@@ -40,6 +40,12 @@ func (b *logBuffer) String() string {
 // to muxplane, and returns its base URL and logs.
 func serveWithParent(t *testing.T, muxplane *parenttest.Muxplane, service domain.Service, configure ...func(*Options)) (string, *logBuffer) {
 	t.Helper()
+	address, logs, _ := startWithParent(t, muxplane, service, configure...)
+	return address, logs
+}
+
+func startWithParent(t *testing.T, muxplane *parenttest.Muxplane, service domain.Service, configure ...func(*Options)) (string, *logBuffer, *Server) {
+	t.Helper()
 	credential := filepath.Join(t.TempDir(), "credential")
 	if err := parent.WriteCredential(credential, "machine-secret"); err != nil {
 		t.Fatal(err)
@@ -76,7 +82,7 @@ func serveWithParent(t *testing.T, muxplane *parenttest.Muxplane, service domain
 	parenttest.Eventually(t, "the connection", func() bool {
 		return link.Status().State == parent.StateConnected && link.Status().Bulk == parent.StateConnected
 	})
-	return "http://" + listener.Addr().String(), logs
+	return "http://" + listener.Addr().String(), logs, server
 }
 
 func send(t *testing.T, client *http.Client, method, url, body string, headers map[string]string) (int, string) {

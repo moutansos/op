@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -26,7 +28,6 @@ type Terminal interface {
 const (
 	maxTerminals         = 16
 	maxTerminalMessage   = 64 << 10
-	terminalHelloTimeout = 10 * time.Second
 	terminalSetupTimeout = 12 * time.Second
 	terminalPingInterval = 25 * time.Second
 	terminalPingTimeout  = 10 * time.Second
@@ -38,6 +39,9 @@ const (
 	closeTooManyTerminals websocket.StatusCode = 4003
 	closeInvalidPane      websocket.StatusCode = 4004
 )
+
+// terminalHelloTimeout is how long a client may take to name a pane.
+var terminalHelloTimeout = 10 * time.Second
 
 type terminalSize struct {
 	Cols int `json:"cols"`
@@ -91,11 +95,16 @@ func (s *terminalSet) remove() {
 	s.wait.Done()
 }
 
-// close ends every terminal, and waits briefly for clients to hear about it.
+// close ends every terminal, and the first call waits briefly for clients to
+// hear about it.
 func (s *terminalSet) close() {
 	s.mu.Lock()
+	stopped := s.ctx.Err() != nil
 	s.stop()
 	s.mu.Unlock()
+	if stopped {
+		return
+	}
 	done := make(chan struct{})
 	go func() { defer close(done); s.wait.Wait() }()
 	select {
@@ -114,33 +123,80 @@ func (h *Handler) terminal(w http.ResponseWriter, r *http.Request) {
 		writeStatusError(w, http.StatusServiceUnavailable, domain.NewError(domain.ErrorCodeDependency, op, "terminals are not available", nil))
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	hijacked := &hijackRecorder{ResponseWriter: w}
+	conn, err := websocket.Accept(hijacked, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(maxTerminalMessage)
 	// Canceling this drops the connection, so it outlives the closing handshake.
-	ctx, drop := context.WithCancel(context.Background())
-	defer drop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ending := make(chan struct{})
+	messages := readTerminalMessages(ctx, conn, ending)
 	end := h.terminals.add()
 	if end == nil {
 		defer h.terminals.remove()
-		end = h.runTerminal(ctx, conn, r)
+		end = h.runTerminal(ctx, conn, messages, r)
 	}
-	timer := time.AfterFunc(terminalCloseTimeout, drop)
+	close(ending)
+	// The library itself waits five seconds for each half of the handshake.
+	timer := time.AfterFunc(terminalCloseTimeout, func() { _ = hijacked.conn.Close() })
 	defer timer.Stop()
 	_ = conn.Close(end.code, end.reason)
 }
 
-func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, r *http.Request) *terminalEnd {
+// hijackRecorder keeps the connection under a WebSocket, so it can be closed
+// without the client's cooperation.
+type hijackRecorder struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (r *hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffer, err := http.NewResponseController(r.ResponseWriter).Hijack()
+	r.conn = conn
+	return conn, buffer, err
+}
+
+type terminalMessage struct {
+	kind websocket.MessageType
+	data []byte
+}
+
+// readTerminalMessages reads until the connection ends, then closes the
+// channel. After ending closes it discards messages.
+func readTerminalMessages(ctx context.Context, conn *websocket.Conn, ending <-chan struct{}) <-chan terminalMessage {
+	messages := make(chan terminalMessage)
+	go func() {
+		defer close(messages)
+		for {
+			kind, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case messages <- terminalMessage{kind, data}:
+			case <-ending:
+			}
+		}
+	}()
+	return messages
+}
+
+func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, messages <-chan terminalMessage, r *http.Request) *terminalEnd {
 	var hello struct {
 		terminalSize
 		PaneID string `json:"paneId"`
 	}
-	helloCtx, cancel := context.WithTimeout(h.terminals.ctx, terminalHelloTimeout)
-	defer cancel()
-	kind, data, err := conn.Read(helloCtx)
-	if err != nil || kind != websocket.MessageText || json.Unmarshal(data, &hello) != nil || !hello.valid() {
+	var first terminalMessage
+	select {
+	case first = <-messages:
+	case <-time.After(terminalHelloTimeout):
+	case <-h.terminals.ctx.Done():
+		return &terminalEnd{websocket.StatusGoingAway, "op is stopping"}
+	}
+	if first.kind != websocket.MessageText || json.Unmarshal(first.data, &hello) != nil || !hello.valid() {
 		return &terminalEnd{closeInvalidRequest, "expected a pane and a terminal size"}
 	}
 	// Herdr and Rex panes have other IDs and no tmux client to attach.
@@ -178,7 +234,7 @@ func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, r *http
 	}()
 
 	ended := make(chan *terminalEnd, 3)
-	go func() { ended <- terminalInput(ctx, conn, terminal) }()
+	go func() { ended <- terminalInput(messages, terminal) }()
 	go func() { ended <- terminalOutput(ctx, conn, terminal) }()
 	go func() { ended <- terminalPings(ctx, conn) }()
 	select {
@@ -189,26 +245,23 @@ func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, r *http
 	}
 }
 
-func terminalInput(ctx context.Context, conn *websocket.Conn, terminal Terminal) *terminalEnd {
-	for {
-		kind, data, err := conn.Read(ctx)
-		if err != nil {
-			return &terminalEnd{websocket.StatusNormalClosure, ""}
-		}
-		if kind == websocket.MessageBinary {
-			if _, err := terminal.Write(data); err != nil {
+func terminalInput(messages <-chan terminalMessage, terminal Terminal) *terminalEnd {
+	for message := range messages {
+		if message.kind == websocket.MessageBinary {
+			if _, err := terminal.Write(message.data); err != nil {
 				return terminalExit(terminal)
 			}
 			continue
 		}
 		var size terminalSize
-		if json.Unmarshal(data, &size) != nil || !size.valid() {
+		if json.Unmarshal(message.data, &size) != nil || !size.valid() {
 			return &terminalEnd{closeInvalidRequest, "invalid terminal size"}
 		}
 		if err := terminal.Resize(size.Cols, size.Rows); err != nil {
 			return terminalExit(terminal)
 		}
 	}
+	return &terminalEnd{websocket.StatusNormalClosure, ""}
 }
 
 func terminalOutput(ctx context.Context, conn *websocket.Conn, terminal Terminal) *terminalEnd {

@@ -254,6 +254,60 @@ func TestStoppingEndsTerminals(t *testing.T) {
 	expectClose(t, late, websocket.StatusGoingAway)
 }
 
+func TestSilentClientsGiveTheirPlaceBack(t *testing.T) {
+	previous := terminalHelloTimeout
+	terminalHelloTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { terminalHelloTimeout = previous })
+	muxplane := parenttest.New(t, "machine-secret", nil)
+	address, _, server := startWithParent(t, muxplane, terminalService(), func(options *Options) {
+		options.AttachTerminal = func(context.Context, string, int, int) (Terminal, error) { return newFakeTerminal(), nil }
+	})
+	open := func() int {
+		terminals := server.handler.terminals
+		terminals.mu.Lock()
+		defer terminals.mu.Unlock()
+		return terminals.open
+	}
+	token := http.Header{"Authorization": {"Bearer " + testToken}}
+	for name, client := range map[string]struct {
+		url     string
+		options *websocket.DialOptions
+	}{
+		"connection": {"http://op/v1/terminal", &websocket.DialOptions{HTTPClient: muxplane.Client(parent.Interactive)}},
+		"listener":   {address + "/v1/terminal", &websocket.DialOptions{HTTPHeader: token}},
+	} {
+		for _, messages := range [][]string{nil, {"invalid"}, {terminalHello, `{"cols":0,"rows":0}`}} {
+			// This client keeps its connection open and never reads.
+			conn, _, err := websocket.Dial(t.Context(), client.url, client.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseNow()
+			parenttest.Eventually(t, "the terminal to take a place", func() bool { return open() == 1 })
+			for _, message := range messages {
+				sendFrame(t, conn, websocket.MessageText, message)
+			}
+			started := time.Now()
+			parenttest.Eventually(t, name+" to give the place back", func() bool { return open() == 0 })
+			if elapsed := time.Since(started); elapsed > 3*time.Second {
+				t.Fatalf("%s %q held its place for %s", name, messages, elapsed)
+			}
+			expectClose(t, conn, closeInvalidRequest)
+		}
+	}
+}
+
+func TestStoppingBeforeTheFirstMessage(t *testing.T) {
+	handler, url := terminalServer(t, io.Discard, func(string, terminalSize) (Terminal, error) { return newFakeTerminal(), nil })
+	conn, _, err := websocket.Dial(t.Context(), url, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + testToken}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	go handler.terminals.close()
+	expectClose(t, conn, websocket.StatusGoingAway)
+}
+
 func TestMuxplaneOpensATerminalWithoutAToken(t *testing.T) {
 	muxplane := parenttest.New(t, "machine-secret", nil)
 	attach := func(context.Context, string, int, int) (Terminal, error) { return newFakeTerminal(), nil }

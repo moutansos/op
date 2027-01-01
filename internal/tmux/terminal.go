@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/creack/pty"
 
 	"github.com/moutansos/op/internal/domain"
@@ -19,6 +20,8 @@ type Terminal struct {
 	*os.File
 	command *exec.Cmd
 	wait    func() error
+	// resizing keeps Close from releasing the file during a resize.
+	resizing sync.Mutex
 }
 
 // Attach starts a tmux client on windowID of the managed session. It shares
@@ -50,7 +53,14 @@ func Attach(ctx context.Context, config ManagerConfig, windowID string, cols, ro
 	if err != nil {
 		return nil, domain.NewError(domain.ErrorCodeDependency, op, "start the tmux client", err)
 	}
-	return &Terminal{File: file, command: command, wait: sync.OnceValue(command.Wait)}, nil
+	terminal := &Terminal{File: file, command: command, wait: sync.OnceValue(command.Wait)}
+	// Until tmux does this itself, the kernel would turn Enter into a newline
+	// and Ctrl-C into a signal that ends the client.
+	if _, err := term.MakeRaw(file.Fd()); err != nil {
+		_ = terminal.Close()
+		return nil, domain.NewError(domain.ErrorCodeDependency, op, "prepare the terminal", err)
+	}
+	return terminal, nil
 }
 
 func terminalEnvironment(environment []string) []string {
@@ -67,6 +77,8 @@ func terminalEnvironment(environment []string) []string {
 
 // Resize changes the terminal's size.
 func (t *Terminal) Resize(cols, rows int) error {
+	t.resizing.Lock()
+	defer t.resizing.Unlock()
 	if err := pty.Setsize(t.File, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}); err != nil {
 		return fmt.Errorf("resize terminal: %w", err)
 	}
@@ -80,5 +92,7 @@ func (t *Terminal) Wait() error { return t.wait() }
 func (t *Terminal) Close() error {
 	_ = t.command.Process.Kill()
 	_ = t.wait()
+	t.resizing.Lock()
+	defer t.resizing.Unlock()
 	return t.File.Close()
 }
