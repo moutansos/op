@@ -4,8 +4,11 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -86,6 +89,30 @@ func TestIntegrationTerminalPassesEarlyInputUnchanged(t *testing.T) {
 			t.Fatalf("the program read only %v", keys)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The race detector checks this one.
+func TestIntegrationTerminalResizeDuringClose(t *testing.T) {
+	manager, _, dashboard := newDashboardIntegration(t)
+	for range 10 {
+		terminal, err := Attach(context.Background(), manager.config, dashboard.ID, 80, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var users sync.WaitGroup
+		users.Add(2)
+		go func() { defer users.Done(); _, _ = io.Copy(io.Discard, terminal) }()
+		go func() {
+			defer users.Done()
+			for cols := 80; !errors.Is(terminal.Resize(cols, 24), os.ErrClosed); cols = 161 - cols {
+			}
+		}()
+		time.Sleep(20 * time.Millisecond)
+		if err := terminal.Close(); err != nil {
+			t.Fatal(err)
+		}
+		users.Wait()
 	}
 }
 

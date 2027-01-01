@@ -20,8 +20,9 @@ type Terminal struct {
 	*os.File
 	command *exec.Cmd
 	wait    func() error
-	// resizing keeps Close from releasing the file during a resize.
-	resizing sync.Mutex
+	// closed keeps Resize off a file that Close may have released.
+	mu     sync.Mutex
+	closed bool
 }
 
 // Attach starts a tmux client on windowID of the managed session. It shares
@@ -77,8 +78,11 @@ func terminalEnvironment(environment []string) []string {
 
 // Resize changes the terminal's size.
 func (t *Terminal) Resize(cols, rows int) error {
-	t.resizing.Lock()
-	defer t.resizing.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return os.ErrClosed
+	}
 	if err := pty.Setsize(t.File, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}); err != nil {
 		return fmt.Errorf("resize terminal: %w", err)
 	}
@@ -92,7 +96,8 @@ func (t *Terminal) Wait() error { return t.wait() }
 func (t *Terminal) Close() error {
 	_ = t.command.Process.Kill()
 	_ = t.wait()
-	t.resizing.Lock()
-	defer t.resizing.Unlock()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
 	return t.File.Close()
 }
