@@ -38,7 +38,7 @@ func (b *logBuffer) String() string {
 
 // serveWithParent runs a real op server with a loopback listener, connected
 // to muxplane, and returns its base URL and logs.
-func serveWithParent(t *testing.T, muxplane *parenttest.Muxplane, service domain.Service) (string, *logBuffer) {
+func serveWithParent(t *testing.T, muxplane *parenttest.Muxplane, service domain.Service, configure ...func(*Options)) (string, *logBuffer) {
 	t.Helper()
 	credential := filepath.Join(t.TempDir(), "credential")
 	if err := parent.WriteCredential(credential, "machine-secret"); err != nil {
@@ -52,6 +52,9 @@ func serveWithParent(t *testing.T, muxplane *parenttest.Muxplane, service domain
 	options := DefaultOptions()
 	options.Token, options.Parent = testToken, link
 	options.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	for _, apply := range configure {
+		apply(&options)
+	}
 	server, err := NewServer(service, options)
 	if err != nil {
 		t.Fatal(err)

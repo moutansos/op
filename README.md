@@ -1110,6 +1110,7 @@ conflicts.
 | `GET`  | `/v1/projects`                | Project catalog.                            |
 | `GET`  | `/v1/tmux`                    | Managed tmux session snapshot.              |
 | `POST` | `/v1/tmux/panes/{id}/select`  | Select a managed tmux pane (`200 OK`).      |
+| `GET`  | `/v1/terminal`                | Open a terminal on a pane (WebSocket).      |
 | `GET`  | `/v1/stats`                   | Host, process, and agent classifications.   |
 | `GET`  | `/v1/jobs/{id}`               | Clone/worktree job state and result.        |
 | `POST` | `/v1/projects`                | Create a local repository (`201 Created`).  |

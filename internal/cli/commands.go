@@ -650,6 +650,10 @@ func (r *runner) serverOptions(service domain.Service) (server.Options, *notify.
 		return server.Options{}, nil, err
 	}
 	options.Harness = runs
+	tmuxConfig := tmux.ManagerConfig{Session: r.config.Tmux.Session, Socket: r.config.Tmux.Socket}
+	options.AttachTerminal = func(ctx context.Context, windowID string, cols, rows int) (server.Terminal, error) {
+		return tmux.Attach(ctx, tmuxConfig, windowID, cols, rows)
+	}
 	if notifyService != nil && r.config.Notifications.Ingest.Enabled {
 		options.NotifyIngest = notifyService.Ingest
 	}

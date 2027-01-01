@@ -7,11 +7,11 @@ muxplane. The local listener is unchanged, and nothing here runs unless
 `server.parent.url` is set.
 
 > **Connecting lets that muxplane run commands on this machine.** Its `/v1` API
-> opens projects, which runs their configured commands, and starts agents when
-> `runs.enabled` is on. muxplane decides which machines may ask for that; op does
-> not check again. Refusing requests without your approval is planned in
-> [#50](https://github.com/moutansos/op/issues/50). Until then, do not connect a
-> machine that needs that protection.
+> opens terminals, opens projects, which runs their configured commands, and
+> starts agents when `runs.enabled` is on. muxplane decides which machines may ask
+> for that; op does not check again. Refusing requests without your approval is
+> planned in [#50](https://github.com/moutansos/op/issues/50). Until then, do not
+> connect a machine that needs that protection.
 
 ## Setup
 
@@ -85,10 +85,44 @@ Notifications use the connection too. A `webhook` or `parent` provider aimed at
 the same muxplane becomes the fallback for when it cannot deliver. Without a
 fallback, notifications sent while disconnected are dropped.
 
+## Terminals
+
+`GET /v1/terminal` opens a terminal on a pane of op's managed tmux session. It
+works over the connection, and on op's own listener with the API token. It is a
+WebSocket:
+
+1. The client sends the pane and its size as text:
+   `{"paneId":"%1","cols":100,"rows":30}`. Columns are 2 to 600 and rows 1 to 300.
+2. op selects that pane, attaches a tmux client, and answers with the text `ready`.
+3. Binary messages carry input to op and output from it. The client resizes with
+   text: `{"cols":120,"rows":40}`. Messages to op are at most 64 KiB.
+4. op pings every 25 seconds and drops a client that does not answer within 10,
+   so the client must keep reading.
+
+| Close code | Meaning                                                            |
+| ---------- | ------------------------------------------------------------------ |
+| `1000`     | Detached, or the tmux session ended.                               |
+| `1001`     | op is stopping or restarting. Reconnect.                           |
+| `1011`     | tmux or op failed.                                                 |
+| `4002`     | The first message or a resize was invalid.                         |
+| `4003`     | 16 terminals are already open.                                     |
+| `4004`     | The pane is not in op's tmux session. Herdr and Rex panes are not. |
+
+Closing a terminal ends only its tmux client; programs keep running. The view is
+shared: changing windows there also changes them in a local terminal attached to
+the same session, and the window takes the size of whichever was used last.
+
+The pane is only where a terminal starts. Like any tmux client, it can switch to
+other windows and sessions on that tmux server and start programs as your user.
+
+op refuses requests with an `Origin` header, so a web page cannot open a terminal
+directly.
+
 ## Log
 
 op logs requests muxplane makes for another machine, with that machine's name and
-agent session if given, and every request that is not a `GET` or `HEAD`.
+agent session if given, and every request that is not a `GET` or `HEAD`. It also logs when a terminal opens
+and closes and who asked, never what was typed or shown.
 
 ## Protocol
 
