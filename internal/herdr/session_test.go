@@ -3,6 +3,7 @@ package herdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -89,6 +90,63 @@ func TestSnapshotListsHerdrAgents(t *testing.T) {
 	}
 	if len(agents) != 1 || agents[0].AgentName != "opencode" || agents[0].Activity != domain.AgentActivityWorking || agents[0].WindowName != "demo" {
 		t.Fatalf("agents = %+v", agents)
+	}
+}
+
+func TestSnapshotListsTheFocusedPane(t *testing.T) {
+	const agent = `{"pane_id":"w1:p1","workspace_id":"w1","agent":"opencode","agent_status":"idle","focused":%t}`
+	for name, test := range map[string]struct {
+		agentFocused bool
+		panes        string
+		want         string
+	}{
+		"plain terminal in another workspace": {
+			panes: `{"pane_id":"w1:p1","workspace_id":"w1"},{"pane_id":"w2:p1","workspace_id":"w2"},{"pane_id":"w2:p5","workspace_id":"w2","focused":true}`,
+			want:  "1:w1[w1:p1] 2:w2*[w2:p5*]",
+		},
+		"plain terminal beside an agent": {
+			panes: `{"pane_id":"w1:p1","workspace_id":"w1"},{"pane_id":"w1:p2","workspace_id":"w1","focused":true}`,
+			want:  "1:w1[w1:p1 w1:p2*]",
+		},
+		"the agent": {
+			agentFocused: true,
+			panes:        `{"pane_id":"w1:p1","workspace_id":"w1","focused":true},{"pane_id":"w2:p1","workspace_id":"w2"}`,
+			want:         "1:w1[w1:p1*]",
+		},
+		"nothing": {panes: `{"pane_id":"w2:p1","workspace_id":"w2"}`, want: "1:w1[w1:p1]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := Client{RunCommand: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+				switch strings.Join(args, " ") {
+				case "workspace list":
+					return fmt.Appendf(nil, `{"result":{"workspaces":[{"workspace_id":"w1"},{"workspace_id":"w2","focused":%t},{"workspace_id":"w3"}]}}`, strings.Contains(test.want, "w2*")), nil, nil
+				case "agent list":
+					return fmt.Appendf(nil, `{"result":{"agents":[`+agent+`]}}`, test.agentFocused), nil, nil
+				case "pane list":
+					return []byte(`{"result":{"panes":[` + test.panes + `]}}`), nil, nil
+				}
+				return nil, nil, fmt.Errorf("unexpected command %q", args)
+			}}
+			snapshot, agents, err := client.Snapshot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			star := map[bool]string{true: "*"}
+			var windows []string
+			for _, window := range snapshot.Session.Windows {
+				var panes []string
+				for _, pane := range window.Panes {
+					panes = append(panes, pane.ID+star[pane.Active])
+				}
+				windows = append(windows, fmt.Sprintf("%d:%s%s[%s]", window.Index, window.ID, star[window.Active], strings.Join(panes, " ")))
+			}
+			if got := strings.Join(windows, " "); got != test.want {
+				t.Fatalf("windows = %s, want %s", got, test.want)
+			}
+			if len(agents) != 1 {
+				t.Fatalf("a plain terminal was counted as an agent: %+v", agents)
+			}
+		})
 	}
 }
 

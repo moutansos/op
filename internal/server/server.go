@@ -66,9 +66,9 @@ type Options struct {
 	State              *state.Tracker
 	// Harness lists harnesses and runs them. Nil answers 503 on those routes.
 	Harness HarnessService
-	// AttachTerminal opens a terminal on a window of the managed tmux session.
-	// Nil answers 503.
-	AttachTerminal func(ctx context.Context, windowID string, cols, rows int) (Terminal, error)
+	// AttachTerminal opens a terminal on a selected tmux or Herdr pane, which
+	// windowID holds. Nil answers 503.
+	AttachTerminal func(ctx context.Context, paneID, windowID string, cols, rows int) (Terminal, error)
 	// Parent is the outgoing muxplane connection. Serve runs it. Nil has none.
 	Parent *parent.Link
 }

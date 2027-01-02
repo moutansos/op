@@ -87,35 +87,58 @@ fallback, notifications sent while disconnected are dropped.
 
 ## Terminals
 
-`GET /v1/terminal` opens a terminal on a pane of op's managed tmux session. It
-works over the connection, and on op's own listener with the API token. It is a
-WebSocket:
+`GET /v1/terminal` opens a terminal on a pane of op's managed tmux session, or of
+the Herdr session op uses. It works over the connection, and on op's own listener
+with the API token. It is a WebSocket:
 
 1. The client sends the pane and its size as text:
-   `{"paneId":"%1","cols":100,"rows":30}`. Columns are 2 to 600 and rows 1 to 300.
-2. op selects that pane, attaches a tmux client, and answers with the text `ready`.
+   `{"paneId":"%1","cols":100,"rows":30}`, or `"wQ:p3"` for a Herdr pane. Columns
+   are 2 to 600 and rows 1 to 300.
+2. op selects that pane, attaches to it, and answers with the text `ready`.
 3. Binary messages carry input to op and output from it. The client resizes with
    text: `{"cols":120,"rows":40}`. Messages to op are at most 64 KiB.
 4. op pings every 25 seconds and drops a client that does not answer within 10,
    so the client must keep reading.
 
-| Close code | Meaning                                                            |
-| ---------- | ------------------------------------------------------------------ |
-| `1000`     | Detached, or op's tmux session ended.                              |
-| `1001`     | op is stopping or restarting. Reconnect.                           |
-| `1011`     | tmux or op failed, or the tmux server was killed.                  |
-| `4002`     | The first message or a resize was invalid, or none came in 10 s.   |
-| `4003`     | 16 terminals are already open.                                     |
-| `4004`     | The pane is not in op's tmux session. Herdr and Rex panes are not. |
+| Close code | Meaning                                                                                                            |
+| ---------- | ------------------------------------------------------------------------------------------------------------------ |
+| `1000`     | Detached, or the session or Herdr pane ended, or another terminal took the Herdr pane. Do not reconnect by itself. |
+| `1001`     | op is stopping or restarting. Reconnect.                                                                           |
+| `1011`     | tmux, Herdr, or op failed, or their server stopped.                                                                |
+| `4002`     | The first message or a resize was invalid, or none came in 10 s.                                                   |
+| `4003`     | 16 terminals are already open.                                                                                     |
+| `4004`     | The pane is not in op's tmux or Herdr session. Rex panes are not supported.                                        |
 
-Closing a terminal ends only its tmux client; programs keep running. The view is
-shared: changing windows there also changes them in a local terminal attached to
-the same session, and the window takes the size of whichever was used last.
+Closing a terminal leaves the programs in it running.
+
+### tmux
+
+The view is shared: changing windows there also changes them in a local terminal
+attached to the same session, and the window takes the size of whichever was used
+last.
 
 The pane is only where a terminal starts. Like any tmux client, it can switch to
 other windows and sessions on that tmux server and start programs as your user.
 tmux's suspend key (prefix, then Ctrl-Z) freezes a terminal, because there is no
 shell to resume it from. Close it and open another.
+
+### Herdr
+
+op runs `herdr.exe terminal session control`, which streams one existing pane. It
+starts no shell, and input reaches only that pane. Tested with Herdr 0.8.0 and
+0.9.5; `op serve` must be able to run `herdr.exe`, as for other Herdr features.
+
+- A pane has one remote terminal at a time. A new one replaces the earlier one,
+  including one opened with `herdr terminal attach`.
+- While a terminal is open, the pane also has its size in the Herdr app.
+- Above 40,000 cells op asks Herdr for fewer rows, because Herdr sends nothing for
+  very large screens.
+- Herdr sends the drawn screen, without scrollback, and not the modes a program
+  sets. A client cannot tell that a program wants mouse events or bracketed paste.
+
+If a terminal closes with 1011, op's log has Herdr's own message.
+
+### Web pages
 
 op refuses requests with an `Origin` header, so a web page cannot open a terminal
 directly.
