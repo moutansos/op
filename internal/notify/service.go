@@ -13,7 +13,9 @@ type Options struct {
 	OpenCode2         OpenCode2Config
 	Providers         []ProviderConfig
 	HTTPClient        *http.Client
-	Logger            *slog.Logger
+	// Link delivers to muxplane over the outgoing connection. Nil has none.
+	Link   *Link
+	Logger *slog.Logger
 }
 
 type Service struct {
@@ -31,6 +33,9 @@ func New(options Options) (*Service, error) {
 	providers, err := NewProviders(options.Providers, options.HTTPClient)
 	if err != nil {
 		return nil, err
+	}
+	if options.Link != nil {
+		providers = withLink(options.Link, options.Providers, providers)
 	}
 	notifier := NewNotifier(providers, options.IgnoreDirectories, logger)
 	service := &Service{

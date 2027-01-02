@@ -49,6 +49,9 @@ func (p *webhookProvider) Send(ctx context.Context, notification Notification) e
 		"desktopUrl": notification.DesktopURL,
 		"timestamp":  notification.Timestamp.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 	}
+	if notification.ID != "" {
+		body["id"] = notification.ID
+	}
 	if notification.Hostname != "" {
 		body["hostname"] = notification.Hostname
 	}

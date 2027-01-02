@@ -12,6 +12,7 @@ import (
 
 	"github.com/moutansos/op/internal/action"
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/parent"
 )
 
 func Validate(config Config) error {
@@ -314,16 +315,12 @@ func validateServer(server ServerConfig) error {
 	if id := server.State.InstanceID; id != strings.TrimSpace(id) || len(id) > 255 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 		return invalid("server.state.instanceId", "must be a trimmed identifier of at most 255 characters")
 	}
-	if server.State.ParentURL != "" {
-		u, err := url.Parse(server.State.ParentURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
-			return invalid("server.state.parentUrl", "must be an HTTP(S) endpoint without userinfo or fragment")
+	if server.Parent.URL != "" {
+		if err := parent.ValidateURL(server.Parent.URL); err != nil {
+			return invalid("server.parent.url", err.Error())
 		}
-	}
-	if server.State.ParentEventsURL != "" {
-		u, err := url.Parse(server.State.ParentEventsURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
-			return invalid("server.state.parentEventsUrl", "must be an HTTP(S) endpoint without userinfo or fragment")
+		if err := requireAbsolutePath("server.parent.credentialFile", server.Parent.CredentialFile); err != nil {
+			return err
 		}
 	}
 	_, portText, err := net.SplitHostPort(server.Listen)

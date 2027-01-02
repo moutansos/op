@@ -171,21 +171,27 @@ type NotificationProviderConfig struct {
 }
 
 type ServerConfig struct {
-	Token       string      `json:"token,omitempty"`
-	State       StateConfig `json:"state"`
-	Enabled     bool        `json:"enabled"`
-	Listen      string      `json:"listen"`
-	TokenFile   string      `json:"tokenFile"`
-	TLSCertFile string      `json:"tlsCertFile"`
-	TLSKeyFile  string      `json:"tlsKeyFile"`
+	Token       string       `json:"token,omitempty"`
+	State       StateConfig  `json:"state"`
+	Parent      ParentConfig `json:"parent"`
+	Enabled     bool         `json:"enabled"`
+	Listen      string       `json:"listen"`
+	TokenFile   string       `json:"tokenFile"`
+	TLSCertFile string       `json:"tlsCertFile"`
+	TLSKeyFile  string       `json:"tlsKeyFile"`
 }
 
-// StateConfig controls parent-facing reconciliation independently of notifications.
+// ParentConfig connects op serve out to muxplane. The credential is only ever
+// read from a file, so it is never in op's environment or arguments.
+type ParentConfig struct {
+	// URL is muxplane's base URL. Empty means no connection.
+	URL            string `json:"url"`
+	CredentialFile string `json:"credentialFile"`
+}
+
+// StateConfig controls the sampler behind GET /v1/state.
 type StateConfig struct {
 	InstanceID        string   `json:"instanceId,omitempty"`
-	ParentURL         string   `json:"parentUrl,omitempty"`
-	ParentEventsURL   string   `json:"parentEventsUrl,omitempty"`
-	ParentToken       string   `json:"parentToken,omitempty"`
 	RefreshInterval   Duration `json:"refreshInterval,omitempty"`
 	HeartbeatInterval Duration `json:"heartbeatInterval,omitempty"`
 	StaleAfter        Duration `json:"staleAfter,omitempty"`
@@ -286,6 +292,7 @@ func Defaults() Config {
 		Server: ServerConfig{
 			Listen:    "127.0.0.1:8787",
 			TokenFile: "~/.config/op/server-token",
+			Parent:    ParentConfig{CredentialFile: "~/.config/op/parent-credential"},
 		},
 		Actions:        ActionsConfig{GUIEditors: false},
 		Runs:           RunsConfig{Enabled: false, MaxActive: 8},

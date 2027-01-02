@@ -17,12 +17,14 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/moutansos/op/internal/domain"
 	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/notify"
+	"github.com/moutansos/op/internal/parent"
 	"github.com/moutansos/op/internal/rex"
 	"github.com/moutansos/op/internal/state"
 )
@@ -64,6 +66,11 @@ type Options struct {
 	State              *state.Tracker
 	// Harness lists harnesses and runs them. Nil answers 503 on those routes.
 	Harness HarnessService
+	// AttachTerminal opens a terminal on a window of the managed tmux session.
+	// Nil answers 503.
+	AttachTerminal func(ctx context.Context, windowID string, cols, rows int) (Terminal, error)
+	// Parent is the outgoing muxplane connection. Serve runs it. Nil has none.
+	Parent *parent.Link
 }
 
 // DefaultOptions returns secure defaults suitable for local CLI composition.
@@ -89,6 +96,8 @@ type Handler struct {
 	mux     *http.ServeMux
 	jobs    *jobManager
 	locks   *keyLocks
+
+	terminals *terminalSet
 }
 
 // NewHandler constructs an HTTP handler without opening a listener.
@@ -107,6 +116,8 @@ func NewHandler(service domain.Service, options Options) (*Handler, error) {
 		options: options,
 		mux:     http.NewServeMux(),
 		locks:   locks,
+
+		terminals: newTerminalSet(),
 	}
 	h.jobs = newJobManager(options.MaxConcurrentJobs, options.MaxQueuedJobs, options.MaxRetainedJobs, options.JobTimeout, options.Logger, locks)
 	h.routes()
@@ -192,6 +203,7 @@ func (h *Handler) routes() {
 	h.mux.Handle("GET /v1/projects", h.authenticate(http.HandlerFunc(h.listProjects)))
 	h.mux.Handle("GET /v1/tmux", h.authenticate(http.HandlerFunc(h.getTmux)))
 	h.mux.Handle("POST /v1/tmux/panes/{id}/select", h.authenticate(http.HandlerFunc(h.selectPane)))
+	h.mux.Handle("GET /v1/terminal", h.authenticate(h.terminal))
 	h.mux.Handle("GET /v1/stats", h.authenticate(http.HandlerFunc(h.getStats)))
 	h.mux.Handle("GET /v1/state", h.authenticate(http.HandlerFunc(h.getState)))
 	h.mux.Handle("GET /v1/jobs/{id}", h.authenticate(http.HandlerFunc(h.getJob)))
@@ -200,6 +212,7 @@ func (h *Handler) routes() {
 	h.mux.Handle("POST /v1/projects/{id}/open", h.authenticate(http.HandlerFunc(h.openProject)))
 	h.mux.Handle("POST /v1/projects/{id}/worktrees", h.authenticate(http.HandlerFunc(h.createWorktree)))
 	h.harnessRoutes()
+	h.parentRoutes()
 	if h.options.NotifyIngest != nil {
 		// Hook and parent-forward ingest match the old oc-notifier listener:
 		// reachable without the API token. Every other route stays authenticated.
@@ -225,6 +238,7 @@ func (h *Handler) routes() {
 	h.mux.HandleFunc("/v1/health", methodNotAllowed(http.MethodGet))
 	h.mux.HandleFunc("/v1/tmux", methodNotAllowed(http.MethodGet))
 	h.mux.HandleFunc("/v1/tmux/panes/{id}/select", methodNotAllowed(http.MethodPost))
+	h.mux.HandleFunc("/v1/terminal", methodNotAllowed(http.MethodGet))
 	h.mux.HandleFunc("/v1/stats", methodNotAllowed(http.MethodGet))
 	h.mux.HandleFunc("/v1/state", methodNotAllowed(http.MethodGet))
 	if h.options.NotifyIngest != nil {
@@ -251,6 +265,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if recovered == http.ErrAbortHandler {
+				// The response is incomplete, and the client must see that.
+				panic(recovered)
+			}
 			if h.options.Logger != nil {
 				h.options.Logger.Error("HTTP handler panic", "method", r.Method, "path", r.URL.Path)
 			}
@@ -260,8 +278,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-// Close cancels all asynchronous work and waits for workers to exit.
+// Close ends terminals, cancels all asynchronous work and waits for workers to
+// exit.
 func (h *Handler) Close() error {
+	h.terminals.close()
 	h.jobs.close()
 	return nil
 }
@@ -269,6 +289,10 @@ func (h *Handler) Close() error {
 func (h *Handler) authenticate(next http.HandlerFunc) http.HandlerFunc {
 	expected := sha256.Sum256([]byte(h.options.Token))
 	return func(w http.ResponseWriter, r *http.Request) {
+		if fromParent(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		values := r.Header.Values("Authorization")
 		if h.options.Token == "" || len(values) != 1 {
 			unauthorized(w)
@@ -745,6 +769,11 @@ type Server struct {
 	handler *Handler
 	http    *http.Server
 	options Options
+
+	parentMu      sync.Mutex
+	parentCancel  context.CancelFunc
+	parentDone    chan struct{}
+	parentStopped bool
 }
 
 // NewServer constructs a configured server without starting it.
@@ -797,16 +826,30 @@ func (s *Server) Serve(listener net.Listener) error {
 	if s.options.OnListening != nil {
 		s.options.OnListening()
 	}
+	s.startParent()
 	return s.http.Serve(listener)
 }
 
 // Shutdown stops HTTP traffic and cancels asynchronous jobs.
 func (s *Server) Shutdown(ctx context.Context) error {
+	// First, while the muxplane connection can still carry the reason.
+	s.handler.terminals.close()
+	disconnected := s.stopParent()
 	s.handler.jobs.stop()
-	return errors.Join(s.http.Shutdown(ctx), s.handler.jobs.shutdown(ctx))
+	err := errors.Join(s.http.Shutdown(ctx), s.handler.jobs.shutdown(ctx))
+	select {
+	case <-disconnected:
+	case <-ctx.Done():
+		err = errors.Join(err, ctx.Err())
+	}
+	return err
 }
 
 // Close immediately stops HTTP traffic and waits for asynchronous jobs to exit.
 func (s *Server) Close() error {
-	return errors.Join(s.http.Close(), s.handler.Close())
+	s.handler.terminals.close()
+	disconnected := s.stopParent()
+	err := errors.Join(s.http.Close(), s.handler.Close())
+	<-disconnected
+	return err
 }

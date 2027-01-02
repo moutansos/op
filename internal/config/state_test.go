@@ -1,12 +1,13 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestStateConfigurationMigration(t *testing.T) {
-	cfg, warnings, err := Migrate([]byte(`{"server":{"state":{"instanceId":"child-one","parentUrl":"https://parent/v1/op/state","parentEventsUrl":"https://parent/v1/op/events","parentToken":"secret","refreshInterval":"2s","heartbeatInterval":"10s","staleAfter":"1m"}}}`))
+	cfg, warnings, err := Migrate([]byte(`{"server":{"state":{"instanceId":"child-one","refreshInterval":"2s","heartbeatInterval":"10s","staleAfter":"1m"}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -14,13 +15,42 @@ func TestStateConfigurationMigration(t *testing.T) {
 		t.Fatalf("warnings: %v", warnings)
 	}
 	s := cfg.Server.State
-	if s.InstanceID != "child-one" || s.ParentURL != "https://parent/v1/op/state" || s.ParentEventsURL != "https://parent/v1/op/events" || s.ParentToken != "secret" || s.RefreshInterval.Duration != 2*time.Second || s.HeartbeatInterval.Duration != 10*time.Second || s.StaleAfter.Duration != time.Minute {
+	if s.InstanceID != "child-one" || s.RefreshInterval.Duration != 2*time.Second || s.HeartbeatInterval.Duration != 10*time.Second || s.StaleAfter.Duration != time.Minute {
 		t.Fatalf("lost state config: %+v", s)
 	}
-	for _, endpoint := range []string{"file:///tmp/parent", "https://user:pass@parent/state", "http://parent/state#fragment"} {
-		cfg.Server.State.ParentURL = endpoint
+}
+
+func TestParentConfiguration(t *testing.T) {
+	cfg, warnings, err := Migrate([]byte(`{"server":{"parent":{"url":"https://muxplane.example"}}}`))
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("%v, warnings %v", err, warnings)
+	}
+	if cfg.Server.Parent.URL != "https://muxplane.example" || cfg.Server.Parent.CredentialFile != "~/.config/op/parent-credential" {
+		t.Fatalf("parent = %+v", cfg.Server.Parent)
+	}
+	cfg.Server.TokenFile, cfg.Server.Parent.CredentialFile = "", "/credential"
+	if err := validateServer(cfg.Server); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"file:///tmp/parent", "https://user:pass@parent", "http://8.8.8.8", "https://parent#x"} {
+		cfg.Server.Parent.URL = url
 		if err := validateServer(cfg.Server); err == nil {
-			t.Fatalf("accepted %q", endpoint)
+			t.Errorf("accepted %q", url)
+		}
+	}
+}
+
+func TestRetiredParentProtocolWarns(t *testing.T) {
+	_, warnings, err := Migrate([]byte(`{"server":{"state":{"parentUrl":"https://parent/v1/op/state","parentEventsUrl":"","parentToken":"secret"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 2 {
+		t.Fatalf("warnings = %+v", warnings)
+	}
+	for _, warning := range warnings {
+		if warning.Code != WarningDeprecatedField || strings.Contains(warning.Message, "secret") {
+			t.Fatalf("warning = %+v", warning)
 		}
 	}
 }

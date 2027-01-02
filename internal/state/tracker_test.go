@@ -2,15 +2,10 @@ package state
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -257,68 +252,6 @@ func TestNativeBoundedAndExplicitTermination(t *testing.T) {
 	}
 }
 
-func TestForwardRetriesStableBytesAndRecoversLatest(t *testing.T) {
-	var mu sync.Mutex
-	var bodies [][]byte
-	requests := make(chan int, 20)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != "/configured/endpoint?key=yes" || r.Header.Get("Authorization") != "Bearer secret" {
-			t.Errorf("incorrect request: %s %s", r.URL, r.Header.Get("Authorization"))
-		}
-		body, _ := io.ReadAll(r.Body)
-		mu.Lock()
-		bodies = append(bodies, body)
-		n := len(bodies)
-		mu.Unlock()
-		if n < 3 {
-			w.WriteHeader(503)
-		} else {
-			w.WriteHeader(204)
-		}
-		requests <- n
-	}))
-	defer server.Close()
-	x := tracker(t, &fakeService{}, Options{ParentURL: server.URL + "/configured/endpoint?key=yes", ParentToken: "secret", HeartbeatInterval: time.Hour})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go x.forward(ctx)
-	x.Observe(notify.Observation{SessionID: "before"})
-	select {
-	case <-requests:
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial send timed out")
-	}
-	for i := 0; i < 20; i++ {
-		x.Observe(notify.Observation{SessionID: "after", Activity: domain.AgentActivityWorking})
-	}
-	for {
-		select {
-		case n := <-requests:
-			if n >= 4 {
-				goto recovered
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("recovery timed out")
-		}
-	}
-recovered:
-	mu.Lock()
-	defer mu.Unlock()
-	if string(bodies[0]) != string(bodies[1]) || string(bodies[1]) != string(bodies[2]) {
-		t.Fatal("retry bytes changed")
-	}
-	var first, last Envelope
-	if err := json.Unmarshal(bodies[0], &first); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(bodies[3], &last); err != nil {
-		t.Fatal(err)
-	}
-	if first.Version != 1 || first.Type != "state.snapshot" || first.EventID == last.EventID || last.Sequence <= first.Sequence || last.Sequence != last.Payload.Revision || len(last.Payload.Agents.Data) != 2 {
-		t.Fatalf("bad recovery: %+v", last)
-	}
-}
-
 type blockedService struct {
 	domain.Service
 	started chan struct{}
@@ -368,9 +301,6 @@ func TestRunCancelsBlockedSamplerAndHeartbeat(t *testing.T) {
 func TestNewValidationAndEpoch(t *testing.T) {
 	if _, err := New(&fakeService{}, Options{}); err == nil {
 		t.Fatal("missing ID accepted")
-	}
-	if _, err := New(&fakeService{}, Options{InstanceID: "ok", ParentURL: "relative"}); err == nil {
-		t.Fatal("relative URL accepted")
 	}
 	a, b := tracker(t, &fakeService{}, Options{}), tracker(t, &fakeService{}, Options{})
 	if a.Snapshot().Epoch == b.Snapshot().Epoch {

@@ -375,6 +375,9 @@ func (r *runner) snapshotCachePath() string {
 	return filepath.Join(root, fmt.Sprintf("dashboard-%x.json", identity[:8]))
 }
 
+// shutdownTimeout is how long requests in progress may delay a stop.
+var shutdownTimeout = 10 * time.Second
+
 func runServer(ctx context.Context, service domain.Service, options server.Options) error {
 	srv, err := server.NewServer(service, options)
 	if err != nil {
@@ -390,7 +393,7 @@ func runServer(ctx context.Context, service domain.Service, options server.Optio
 		}
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			return err
@@ -459,6 +462,7 @@ Commands:
   config                            Open the configuration file in the editor
   service install|uninstall|start|stop|restart|status|logs
                                     Manage op serve as a systemd user service
+  parent status|set-credential      Show or set up the connection to muxplane
   notify install-claude|install-grok|install-codex|install-copilot
                                     Install agent hook plugins for notifications
   rex install-keys                  Bind the project menu and pull requests in Rex

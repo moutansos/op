@@ -21,6 +21,7 @@ import (
 	"github.com/moutansos/op/internal/harness"
 	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/notify"
+	"github.com/moutansos/op/internal/parent"
 	"github.com/moutansos/op/internal/rex"
 	"github.com/moutansos/op/internal/serveproc"
 	"github.com/moutansos/op/internal/server"
@@ -62,6 +63,8 @@ func (r *runner) runLocal(ctx context.Context, args []string) error {
 		return r.runServe(ctx, args[1:])
 	case "service":
 		return r.runService(ctx, args[1:])
+	case "parent":
+		return r.runParent(ctx, args[1:])
 	case "notify":
 		return r.runNotify(ctx, args[1:])
 	case "rex":
@@ -405,29 +408,20 @@ func (r *runner) insideGitRepository(ctx context.Context, directory string) bool
 func (r *runner) runDashboardTUI(ctx context.Context, service Service) error {
 	// The embedded server and notification watcher log from this process. While
 	// the dashboard owns the terminal, those lines must not go to stderr or
-	// they paint over the panels. A parent link with notifications disabled
-	// does not start a logger.
-	if r.dashboardLogsInProcess() {
+	// they paint over the panels.
+	if r.config.Server.Enabled {
 		stopLogs := r.silenceDashboardLogs()
 		defer stopLogs()
 	}
 	if r.config.Server.Enabled {
 		return r.runServingDashboard(ctx, service)
 	}
-	if r.config.Server.State.ParentURL != "" {
-		return r.runParentDashboard(ctx, service)
-	}
 	return r.runDashboardUI(ctx, service, nil)
 }
 
-func (r *runner) dashboardLogsInProcess() bool {
-	if r.config.Server.Enabled {
-		return true
-	}
-	return r.config.Server.State.ParentURL != "" && r.config.Notifications.Enabled
-}
-
-func (r *runner) runDashboardUI(ctx context.Context, service Service, tracker *state.Tracker) error {
+// runDashboardUI runs the dashboard. link is the muxplane connection when this
+// process owns it; otherwise its state is read from the local op serve.
+func (r *runner) runDashboardUI(ctx context.Context, service Service, link *parent.Link) error {
 	openers := make([]tui.ProjectOpener, 0, len(r.config.ProjectOpeners))
 	for _, opener := range r.config.ProjectOpeners {
 		openers = append(openers, tui.ProjectOpener{ID: opener.ID, Name: opener.Name, Mode: opener.Mode})
@@ -440,10 +434,16 @@ func (r *runner) runDashboardUI(ctx context.Context, service Service, tracker *s
 		StatsRefreshInterval:   r.config.Stats.RefreshInterval.Duration,
 		SnapshotCachePath:      r.snapshotCachePath(),
 	}
-	if tracker != nil && tracker.Connection().EventsURL != "" {
+	if r.config.Server.Parent.URL != "" {
+		status := link.Status
+		if link == nil {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			status = r.pollParentStatus(ctx)
+		}
 		options.ParentStatus = func() tui.ParentLink {
-			link := tracker.Connection()
-			return tui.ParentLink{State: string(link.State), Detail: link.Detail}
+			current := status()
+			return tui.ParentLink{State: string(current.State), Detail: current.Detail}
 		}
 	}
 	return r.options.RunTUI(ctx, service, options)
@@ -478,6 +478,7 @@ server keeps serving.`)
 			return err
 		}
 		fmt.Fprintln(r.options.Stdout, "op serve: configuration OK")
+		r.reportParentStatus(ctx)
 		return nil
 	}
 	serveCtx, cancel := r.options.Signals(ctx)
@@ -497,7 +498,10 @@ server keeps serving.`)
 		refreshGitStatusInBackground(runCtx, service)
 		err = r.serveRuntime(runCtx, service, nil)
 	}
-	if !restarting.Load() || serveCtx.Err() != nil || (err != nil && !errors.Is(err, context.Canceled)) {
+	// A request that outlasts the shutdown limit is cut off; it must not turn a
+	// restart into an exit.
+	stopped := err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if !restarting.Load() || serveCtx.Err() != nil || !stopped {
 		stopRequests()
 		return err
 	}
@@ -535,7 +539,7 @@ func (r *runner) watchRestartRequests(ctx context.Context, requests <-chan os.Si
 
 // checkServe validates everything serve needs before it binds its listener.
 func (r *runner) checkServe(service domain.Service) error {
-	options, _, _, err := r.serverOptions(service)
+	options, _, err := r.serverOptions(service)
 	if err != nil {
 		return err
 	}
@@ -555,18 +559,23 @@ func (r *runner) checkServe(service domain.Service) error {
 	return nil
 }
 
-func (r *runner) newStateTracker(service domain.Service) (*state.Tracker, *notify.Service, error) {
-	instanceID, err := stateInstanceID(r.config.Server.State.InstanceID)
-	if err != nil {
-		return nil, nil, err
+func (r *runner) newParentLink(instanceID string) (*parent.Link, error) {
+	if r.config.Server.Parent.URL == "" {
+		return nil, nil
 	}
+	return parent.New(parent.Options{
+		URL:            r.config.Server.Parent.URL,
+		CredentialFile: r.config.Server.Parent.CredentialFile,
+		InstanceID:     instanceID,
+		Version:        r.options.Version.Version,
+		Logger:         r.logger(),
+	})
+}
+
+func (r *runner) newStateTracker(service domain.Service, instanceID string, link *parent.Link) (*state.Tracker, *notify.Service, error) {
 	stateConfig := r.config.Server.State
-	parentToken := strings.TrimSpace(r.options.LookupEnv("OP_PARENT_TOKEN"))
-	if parentToken == "" {
-		parentToken = stateConfig.ParentToken
-	}
 	tracker, err := state.New(service, state.Options{
-		InstanceID: instanceID, ParentURL: stateConfig.ParentURL, ParentEventsURL: stateConfig.ParentEventsURL, ParentToken: parentToken,
+		InstanceID:        instanceID,
 		RefreshInterval:   stateConfig.RefreshInterval.Duration,
 		HeartbeatInterval: stateConfig.HeartbeatInterval.Duration,
 		StaleAfter:        stateConfig.StaleAfter.Duration,
@@ -578,7 +587,11 @@ func (r *runner) newStateTracker(service domain.Service) (*state.Tracker, *notif
 		return tracker, nil, nil
 	}
 	logger := r.logger()
-	notifyService, err := notify.New(notifyOptions(r.config.Notifications, logger))
+	options := notifyOptions(r.config.Notifications, logger)
+	if link != nil {
+		options.Link = &notify.Link{URL: r.config.Server.Parent.URL, NotifyPath: parent.NotifyPath, Transport: link.Transport(parent.Interactive)}
+	}
+	notifyService, err := notify.New(options)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -586,7 +599,8 @@ func (r *runner) newStateTracker(service domain.Service) (*state.Tracker, *notif
 	return tracker, notifyService, nil
 }
 
-func (r *runner) runParentWork(ctx context.Context, tracker *state.Tracker, notifyService *notify.Service) {
+// runStateWork samples state and watches agent servers until ctx ends.
+func (r *runner) runStateWork(ctx context.Context, tracker *state.Tracker, notifyService *notify.Service) {
 	if notifyService != nil {
 		logger := r.logger()
 		if r.config.Notifications.OpenCode2.Enabled {
@@ -600,15 +614,15 @@ func (r *runner) runParentWork(ctx context.Context, tracker *state.Tracker, noti
 	_ = tracker.Run(ctx)
 }
 
-// serverOptions builds the API server settings along with the state tracker
-// and notifications it hosts.
-func (r *runner) serverOptions(service domain.Service) (server.Options, *state.Tracker, *notify.Service, error) {
+// serverOptions builds the API server settings along with the notifications it
+// hosts.
+func (r *runner) serverOptions(service domain.Service) (server.Options, *notify.Service, error) {
 	token, err := r.apiToken()
 	if err != nil {
-		return server.Options{}, nil, nil, err
+		return server.Options{}, nil, err
 	}
 	if token == "" {
-		return server.Options{}, nil, nil, domain.FieldError(domain.ErrorCodeConfig, "cli.serve", "token", "OP_API_TOKEN, server.token, or a non-empty server token file is required")
+		return server.Options{}, nil, domain.FieldError(domain.ErrorCodeConfig, "cli.serve", "token", "OP_API_TOKEN, server.token, or a non-empty server token file is required")
 	}
 	options := server.DefaultOptions()
 	options.ListenAddress = r.config.Server.Listen
@@ -616,26 +630,39 @@ func (r *runner) serverOptions(service domain.Service) (server.Options, *state.T
 	options.TLSCertFile = r.config.Server.TLSCertFile
 	options.TLSKeyFile = r.config.Server.TLSKeyFile
 	options.Version = r.options.Version.Version
-	tracker, notifyService, err := r.newStateTracker(service)
+	instanceID, err := stateInstanceID(r.config.Server.State.InstanceID)
 	if err != nil {
-		return server.Options{}, nil, nil, err
+		return server.Options{}, nil, err
+	}
+	link, err := r.newParentLink(instanceID)
+	if err != nil {
+		return server.Options{}, nil, err
+	}
+	options.Parent = link
+	tracker, notifyService, err := r.newStateTracker(service, instanceID, link)
+	if err != nil {
+		return server.Options{}, nil, err
 	}
 	options.State = tracker
 	options.Logger = r.logger()
 	runs, err := r.newHarnessService(service, options.Logger)
 	if err != nil {
-		return server.Options{}, nil, nil, err
+		return server.Options{}, nil, err
 	}
 	options.Harness = runs
+	tmuxConfig := tmux.ManagerConfig{Session: r.config.Tmux.Session, Socket: r.config.Tmux.Socket}
+	options.AttachTerminal = func(ctx context.Context, windowID string, cols, rows int) (server.Terminal, error) {
+		return tmux.Attach(ctx, tmuxConfig, windowID, cols, rows)
+	}
 	if notifyService != nil && r.config.Notifications.Ingest.Enabled {
 		options.NotifyIngest = notifyService.Ingest
 	}
-	return options, tracker, notifyService, nil
+	return options, notifyService, nil
 }
 
 // serveRuntime is shared by the dashboard and the standalone serve command.
-func (r *runner) serveRuntime(ctx context.Context, service domain.Service, ready func(*state.Tracker)) error {
-	options, tracker, notifyService, err := r.serverOptions(service)
+func (r *runner) serveRuntime(ctx context.Context, service domain.Service, ready func(*parent.Link)) error {
+	options, notifyService, err := r.serverOptions(service)
 	if err != nil {
 		return err
 	}
@@ -650,9 +677,9 @@ func (r *runner) serveRuntime(ctx context.Context, service domain.Service, ready
 	started := false
 	options.OnListening = func() {
 		started = true
-		go func() { defer close(stateDone); r.runParentWork(serveCtx, tracker, notifyService) }()
+		go func() { defer close(stateDone); r.runStateWork(serveCtx, options.State, notifyService) }()
 		if ready != nil {
-			ready(tracker)
+			ready(options.Parent)
 		}
 	}
 	defer func() {

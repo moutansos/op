@@ -95,15 +95,7 @@ func (r *runner) parseRemoteOptions(args []string) (remoteOptions, []string, err
 		result.baseURL = strings.TrimSpace(r.options.LookupEnv("OP_REMOTE_URL"))
 	}
 	if result.baseURL == "" {
-		scheme := "http"
-		if r.config.Server.TLSCertFile != "" {
-			scheme = "https"
-		}
-		address := r.config.Server.Listen
-		if host, port, err := net.SplitHostPort(address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
-			address = net.JoinHostPort("127.0.0.1", port)
-		}
-		result.baseURL = scheme + "://" + address
+		result.baseURL = r.localServerURL()
 	}
 	parsed, err := url.Parse(result.baseURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
@@ -123,6 +115,19 @@ func (r *runner) parseRemoteOptions(args []string) (remoteOptions, []string, err
 		return remoteOptions{}, nil, domain.FieldError(domain.ErrorCodeConfig, "cli.remote", "token", "--token, OP_API_TOKEN, or a non-empty server token file is required")
 	}
 	return result, remaining, nil
+}
+
+// localServerURL is where this machine's op serve listens.
+func (r *runner) localServerURL() string {
+	scheme := "http"
+	if r.config.Server.TLSCertFile != "" {
+		scheme = "https"
+	}
+	address := r.config.Server.Listen
+	if host, port, err := net.SplitHostPort(address); err == nil && (host == "" || host == "0.0.0.0" || host == "::") {
+		address = net.JoinHostPort("127.0.0.1", port)
+	}
+	return scheme + "://" + address
 }
 
 func remoteConnectionIsExplicit(args []string, lookupEnv func(string) string) bool {
