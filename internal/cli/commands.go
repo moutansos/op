@@ -651,7 +651,10 @@ func (r *runner) serverOptions(service domain.Service) (server.Options, *notify.
 	}
 	options.Harness = runs
 	tmuxConfig := tmux.ManagerConfig{Session: r.config.Tmux.Session, Socket: r.config.Tmux.Socket}
-	options.AttachTerminal = func(ctx context.Context, windowID string, cols, rows int) (server.Terminal, error) {
+	options.AttachTerminal = func(ctx context.Context, paneID, windowID string, cols, rows int) (server.Terminal, error) {
+		if herdr.IsPaneID(paneID) {
+			return herdr.Client{}.Attach(ctx, paneID, cols, rows)
+		}
 		return tmux.Attach(ctx, tmuxConfig, windowID, cols, rows)
 	}
 	if notifyService != nil && r.config.Notifications.Ingest.Enabled {

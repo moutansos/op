@@ -38,7 +38,7 @@ func newFakeTerminal() *fakeTerminal {
 
 func (f *fakeTerminal) Write(p []byte) (int, error) { return f.output.Write(p) }
 func (f *fakeTerminal) Resize(cols, rows int) error { f.sizes <- terminalSize{cols, rows}; return nil }
-func (f *fakeTerminal) Wait() error                 { return f.exit }
+func (f *fakeTerminal) Wait() (string, error)       { return "detached", f.exit }
 func (f *fakeTerminal) Close() error {
 	f.once.Do(func() { close(f.closed); f.output.Close() })
 	return nil
@@ -59,7 +59,7 @@ func terminalServer(t *testing.T, logs io.Writer, open func(windowID string, siz
 	options := DefaultOptions()
 	options.Token = testToken
 	options.Logger = slog.New(slog.NewTextHandler(logs, nil))
-	options.AttachTerminal = func(_ context.Context, windowID string, cols, rows int) (Terminal, error) {
+	options.AttachTerminal = func(_ context.Context, _, windowID string, cols, rows int) (Terminal, error) {
 		return open(windowID, terminalSize{cols, rows})
 	}
 	handler, err := NewHandler(terminalService(), options)
@@ -144,6 +144,27 @@ func TestTerminalCarriesInputOutputAndSizes(t *testing.T) {
 	}
 }
 
+func TestTerminalOpensAHerdrPane(t *testing.T) {
+	options := DefaultOptions()
+	options.Token = testToken
+	options.AttachTerminal = func(_ context.Context, paneID, windowID string, _, _ int) (Terminal, error) {
+		if paneID != "wQ:p3" || windowID != "wQ" {
+			t.Errorf("attached to pane %q in %q", paneID, windowID)
+		}
+		return newFakeTerminal(), nil
+	}
+	handler, err := NewHandler(&fakeService{selectPane: func(_ context.Context, request domain.SelectPaneRequest) (domain.SelectPaneResult, error) {
+		return domain.SelectPaneResult{Window: domain.TmuxWindow{ID: "wQ"}, Pane: domain.TmuxPane{ID: request.PaneID}}, nil
+	}}, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(func() { handler.Close(); server.Close() })
+	conn := dialTerminal(t, server.URL+"/v1/terminal", nil, `{"paneId":"wQ:p3","cols":100,"rows":30}`)
+	expectFrame(t, conn, websocket.MessageText, "ready")
+}
+
 func TestTerminalCloseCodes(t *testing.T) {
 	for _, test := range []struct {
 		name, hello string
@@ -155,7 +176,8 @@ func TestTerminalCloseCodes(t *testing.T) {
 		{name: "too wide", hello: `{"paneId":"%1","cols":601,"rows":30}`, want: closeInvalidRequest},
 		{name: "too short", hello: `{"paneId":"%1","cols":80,"rows":0}`, want: closeInvalidRequest},
 		{name: "unknown pane", hello: `{"paneId":"%9","cols":80,"rows":24}`, want: closeInvalidPane},
-		{name: "not tmux", hello: `{"paneId":"w1:p1","cols":80,"rows":24}`, want: closeInvalidPane},
+		{name: "unknown Herdr pane", hello: `{"paneId":"wQ:p3","cols":80,"rows":24}`, want: closeInvalidPane},
+		{name: "Rex pane", hello: `{"paneId":"rex-1","cols":80,"rows":24}`, want: closeInvalidPane},
 		{name: "attach fails", hello: terminalHello, want: websocket.StatusInternalError,
 			terminal: func() (Terminal, error) { return nil, errors.New("no pty") }},
 		{name: "detached", hello: terminalHello, want: websocket.StatusNormalClosure,
@@ -260,7 +282,7 @@ func TestSilentClientsGiveTheirPlaceBack(t *testing.T) {
 	t.Cleanup(func() { terminalHelloTimeout = previous })
 	muxplane := parenttest.New(t, "machine-secret", nil)
 	address, _, server := startWithParent(t, muxplane, terminalService(), func(options *Options) {
-		options.AttachTerminal = func(context.Context, string, int, int) (Terminal, error) { return newFakeTerminal(), nil }
+		options.AttachTerminal = func(context.Context, string, string, int, int) (Terminal, error) { return newFakeTerminal(), nil }
 	})
 	open := func() int {
 		terminals := server.handler.terminals
@@ -310,7 +332,7 @@ func TestStoppingBeforeTheFirstMessage(t *testing.T) {
 
 func TestMuxplaneOpensATerminalWithoutAToken(t *testing.T) {
 	muxplane := parenttest.New(t, "machine-secret", nil)
-	attach := func(context.Context, string, int, int) (Terminal, error) { return newFakeTerminal(), nil }
+	attach := func(context.Context, string, string, int, int) (Terminal, error) { return newFakeTerminal(), nil }
 	_, logs := serveWithParent(t, muxplane, terminalService(), func(options *Options) { options.AttachTerminal = attach })
 	conn := dialTerminal(t, "http://op/v1/terminal", &websocket.DialOptions{
 		HTTPClient: muxplane.Client(parent.Interactive),

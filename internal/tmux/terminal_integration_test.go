@@ -189,7 +189,7 @@ func TestIntegrationAttachTerminal(t *testing.T) {
 	if _, err := raw.run(ctx, "detach-client", "-t", client); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.Wait(); err != nil {
+	if _, err := second.Wait(); err != nil {
 		t.Fatalf("detached client: %v", err)
 	}
 }

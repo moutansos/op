@@ -56,6 +56,11 @@ type envelope struct {
 	} `json:"error"`
 }
 
+// apiError is a failure Herdr itself reported.
+type apiError struct{ code, message string }
+
+func (e *apiError) Error() string { return "herdr " + e.code + ": " + e.message }
+
 type workspaceRecord struct {
 	ID      string            `json:"workspace_id"`
 	Label   string            `json:"label"`
@@ -216,6 +221,19 @@ func (c Client) Panes(ctx context.Context, workspaceID string) ([]string, error)
 	return ids, nil
 }
 
+// PaneExists reports whether the session has a pane with exactly this ID.
+func (c Client) PaneExists(ctx context.Context, paneID string) (bool, error) {
+	var decoded struct {
+		Pane paneRecord `json:"pane"`
+	}
+	err := c.call(ctx, &decoded, "pane", "get", paneID)
+	var reported *apiError
+	if errors.As(err, &reported) && reported.code == "pane_not_found" {
+		return false, nil
+	}
+	return err == nil && decoded.Pane.ID == paneID, err
+}
+
 func (c Client) call(ctx context.Context, into any, args ...string) error {
 	if c.Session != "" {
 		args = append([]string{"--session", c.Session}, args...)
@@ -239,6 +257,11 @@ func (c Client) call(ctx context.Context, into any, args ...string) error {
 	output := bytes.TrimSpace(stdout.Bytes())
 	if len(output) == 0 {
 		if err != nil {
+			// Herdr reports its own failures on stderr.
+			var failed envelope
+			if json.Unmarshal(stderr.Bytes(), &failed) == nil && failed.Error != nil {
+				return &apiError{failed.Error.Code, failed.Error.Message}
+			}
 			return cliError(err, stderr.String())
 		}
 		return nil
@@ -251,7 +274,7 @@ func (c Client) call(ctx context.Context, into any, args ...string) error {
 		return fmt.Errorf("decode herdr response: %w", jsonErr)
 	}
 	if decoded.Error != nil {
-		return fmt.Errorf("herdr %s: %s", decoded.Error.Code, decoded.Error.Message)
+		return &apiError{decoded.Error.Code, decoded.Error.Message}
 	}
 	if err != nil {
 		return cliError(err, stderr.String())

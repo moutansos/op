@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,15 +15,17 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/parent"
 )
 
-// Terminal is a program on a pseudo-terminal.
+// Terminal shows one pane of a multiplexer.
 type Terminal interface {
 	io.ReadWriteCloser
 	Resize(cols, rows int) error
-	// Wait returns once the program has exited, with nil if it ended normally.
-	Wait() error
+	// Wait returns once the terminal has ended, with why, or an error if it
+	// failed.
+	Wait() (reason string, err error)
 }
 
 const (
@@ -199,18 +202,18 @@ func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, message
 	if first.kind != websocket.MessageText || json.Unmarshal(first.data, &hello) != nil || !hello.valid() {
 		return &terminalEnd{closeInvalidRequest, "expected a pane and a terminal size"}
 	}
-	// Herdr and Rex panes have other IDs and no tmux client to attach.
-	if !strings.HasPrefix(hello.PaneID, "%") {
-		return &terminalEnd{closeInvalidPane, "not a tmux pane"}
+	// Rex can show a pane, but has no way to attach to one.
+	if !strings.HasPrefix(hello.PaneID, "%") && !herdr.IsPaneID(hello.PaneID) {
+		return &terminalEnd{closeInvalidPane, "not a tmux or Herdr pane"}
 	}
 
 	setup, cancel := context.WithTimeout(h.terminals.ctx, terminalSetupTimeout)
 	defer cancel()
-	// Selecting also proves that the pane is in the managed session.
+	// Selecting also proves that the pane is in a session op manages.
 	selected, err := h.service.SelectPane(setup, domain.SelectPaneRequest{PaneID: hello.PaneID})
 	var terminal Terminal
 	if err == nil {
-		terminal, err = h.options.AttachTerminal(setup, selected.Window.ID, hello.Cols, hello.Rows)
+		terminal, err = h.options.AttachTerminal(setup, hello.PaneID, selected.Window.ID, hello.Cols, hello.Rows)
 	}
 	if h.terminals.ctx.Err() != nil {
 		if err == nil {
@@ -221,9 +224,14 @@ func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, message
 	if err != nil {
 		switch domain.CodeOf(err) {
 		case domain.ErrorCodeNotFound, domain.ErrorCodeConflict, domain.ErrorCodeInvalidArgument:
-			return &terminalEnd{closeInvalidPane, "the pane is not open in op's tmux session"}
+			return &terminalEnd{closeInvalidPane, "the pane is not open in op's session"}
 		}
-		h.logTerminal(r, "terminal failed", "pane", hello.PaneID, "err", err)
+		attributes := []any{"pane", hello.PaneID, "err", err}
+		// The message leaves out what tmux or Herdr said.
+		if cause := errors.Unwrap(err); cause != nil {
+			attributes = append(attributes, "cause", clip(cause.Error()))
+		}
+		h.logTerminal(r, "terminal failed", attributes...)
 		return &terminalEnd{websocket.StatusInternalError, "could not attach to the pane"}
 	}
 	defer terminal.Close()
@@ -283,10 +291,12 @@ func terminalOutput(ctx context.Context, conn *websocket.Conn, terminal Terminal
 }
 
 func terminalExit(terminal Terminal) *terminalEnd {
-	if err := terminal.Wait(); err != nil {
-		return &terminalEnd{websocket.StatusInternalError, "the tmux client failed"}
+	reason, err := terminal.Wait()
+	if err != nil {
+		return &terminalEnd{websocket.StatusInternalError, "the terminal failed"}
 	}
-	return &terminalEnd{websocket.StatusNormalClosure, "detached"}
+	// A close frame holds at most 123 bytes of reason.
+	return &terminalEnd{websocket.StatusNormalClosure, strings.ToValidUTF8(reason[:min(len(reason), 120)], "")}
 }
 
 func terminalPings(ctx context.Context, conn *websocket.Conn) *terminalEnd {

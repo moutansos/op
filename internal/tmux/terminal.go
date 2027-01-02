@@ -89,8 +89,9 @@ func (t *Terminal) Resize(cols, rows int) error {
 	return nil
 }
 
-// Wait returns once the client has exited, with nil if it detached normally.
-func (t *Terminal) Wait() error { return t.wait() }
+// Wait returns once the client has exited, with an error if it did not detach
+// normally.
+func (t *Terminal) Wait() (string, error) { return "detached", t.wait() }
 
 // Close ends the client. The session and its programs keep running.
 func (t *Terminal) Close() error {
