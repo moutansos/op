@@ -19,7 +19,7 @@ import (
 	"github.com/moutansos/op/internal/parent"
 )
 
-// Terminal shows one pane of a multiplexer.
+// Terminal is a multiplexer's client, opened on one of its panes.
 type Terminal interface {
 	io.ReadWriteCloser
 	Resize(cols, rows int) error
@@ -223,9 +223,6 @@ func (h *Handler) runTerminal(ctx context.Context, conn *websocket.Conn, message
 			_ = terminal.Close()
 		}
 		return &terminalEnd{code: websocket.StatusGoingAway, reason: "op is stopping"}
-	}
-	if errors.Is(err, herdr.ErrReplaced) {
-		return &terminalEnd{code: websocket.StatusNormalClosure, reason: herdr.ErrReplaced.Error()}
 	}
 	if err != nil {
 		switch domain.CodeOf(err) {
