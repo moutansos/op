@@ -11,16 +11,36 @@ import (
 )
 
 func TestTerminalEnvironment(t *testing.T) {
+	const hidden = "OP_API_TOKEN:TMUX:TMUX_PANE:HERDR_ENV"
 	for shared, want := range map[string]string{
-		"":                                     "WSLENV=HERDR_ENV",
-		"WSLENV=":                              "WSLENV=HERDR_ENV",
-		"WSLENV=HERDR_ENV/u:HERDR_PANE_ID:P/p": "WSLENV=HERDR_PANE_ID:P/p:HERDR_ENV",
+		"":        "WSLENV=" + hidden,
+		"WSLENV=": "WSLENV=" + hidden,
+		"WSLENV=OP_API_TOKEN/u:HERDR_ENV/u:TMUX/w:HERDR_PANE_ID:P/p": "WSLENV=HERDR_PANE_ID:P/p:" + hidden,
 	} {
-		got := terminalEnvironment([]string{"HERDR_ENV=1", "HERDR_SOCKET_PATH=/s", "OP_API_TOKEN=secret", shared})
-		if !slices.Contains(got, want) || !slices.Contains(got, "HERDR_ENV=0") || !slices.Contains(got, "HERDR_SOCKET_PATH=/s") ||
-			slices.Contains(got, "HERDR_ENV=1") || slices.Contains(got, "OP_API_TOKEN=secret") {
-			t.Errorf("%q: environment = %q", shared, got)
+		got := terminalEnvironment([]string{"HERDR_ENV=1", "HERDR_SOCKET_PATH=/s", "OP_API_TOKEN=secret", "TMUX=/t,1,0", shared})
+		for _, entry := range []string{want, "HERDR_ENV=0", "HERDR_SOCKET_PATH=/s"} {
+			if !slices.Contains(got, entry) {
+				t.Errorf("%q: environment = %q, want %q", shared, got, entry)
+			}
 		}
+		for _, entry := range []string{"HERDR_ENV=1", "OP_API_TOKEN=secret", "TMUX=/t,1,0"} {
+			if slices.Contains(got, entry) {
+				t.Errorf("%q: environment has %q", shared, entry)
+			}
+		}
+	}
+}
+
+// A pane can close between finding and focusing it.
+func TestSelectPaneThatCloses(t *testing.T) {
+	session := Session{Client: Client{RunCommand: func(_ context.Context, _ string, args []string) ([]byte, []byte, error) {
+		if args[1] == "get" {
+			return []byte(`{"result":{"pane":{"pane_id":"w1:p1"}}}`), nil, nil
+		}
+		return []byte(`{"error":{"code":"pane_not_found","message":"pane w1:p1 not found"}}`), nil, nil
+	}}}
+	if _, err := session.SelectPane(t.Context(), "w1:p1"); domain.CodeOf(err) != domain.ErrorCodeNotFound {
+		t.Fatalf("SelectPane() error = %v", err)
 	}
 }
 

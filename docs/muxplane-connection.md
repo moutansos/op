@@ -134,13 +134,12 @@ the pane, then runs `herdr.exe` on a pseudo-terminal. From WSL, Windows gives it
 console. Tested with Herdr 0.8.0 and 0.9.5; `op serve` must be able to run
 `herdr.exe`, as for other Herdr features.
 
-- The view is shared. All clients show the same workspace, tab, and focused pane,
-  so opening a terminal also moves the Herdr app to that pane. Panes take the size
-  of whichever client was used last.
+- Opening a terminal also moves the Herdr app, and any other terminal, to that
+  pane. After that, each client of Herdr 0.9 can switch workspaces and tabs on its
+  own. In 0.8 they all move together.
+- Panes take the size of whichever client was used last.
 - The pane is only where a terminal starts. Like any Herdr client, it can switch to
   other panes and start programs as your user.
-- One terminal shows the whole session, so a second one for another pane of it
-  shows the same thing.
 - op never starts a Herdr server by choice: with none running, the terminal closes
   with 1011. One that stops in the moment before the client starts can be started
   again by Herdr.

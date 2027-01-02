@@ -98,18 +98,24 @@ func stepsTo(paneID string, panes []layoutPane) []focusStep {
 		rows := overlap(from.Y, from.Height, to.Y, to.Height)
 		columns := overlap(from.X, from.Width, to.X, to.Width)
 		switch {
-		case rows > 0 && from.X+from.Width == to.X:
+		case rows > 0 && beside(from.X+from.Width, to.X):
 			steps = append(steps, focusStep{pane.ID, "right", float64(rows) / float64(from.Height)})
-		case rows > 0 && to.X+to.Width == from.X:
+		case rows > 0 && beside(to.X+to.Width, from.X):
 			steps = append(steps, focusStep{pane.ID, "left", float64(rows) / float64(from.Height)})
-		case columns > 0 && from.Y+from.Height == to.Y:
+		case columns > 0 && beside(from.Y+from.Height, to.Y):
 			steps = append(steps, focusStep{pane.ID, "down", float64(columns) / float64(from.Width)})
-		case columns > 0 && to.Y+to.Height == from.Y:
+		case columns > 0 && beside(to.Y+to.Height, from.Y):
 			steps = append(steps, focusStep{pane.ID, "up", float64(columns) / float64(from.Width)})
 		}
 	}
 	slices.SortStableFunc(steps, func(a, b focusStep) int { return cmp.Compare(b.share, a.share) })
 	return steps
+}
+
+// beside reports whether a pane that ends at end is next to one that starts at
+// start. Without pane borders, Herdr can leave a gap of one cell.
+func beside(end, start int) bool {
+	return start == end || start == end+1
 }
 
 func overlap(a, aLength, b, bLength int) int {

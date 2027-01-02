@@ -31,10 +31,15 @@ func (c Client) Attach(cols, rows int) (*ptyclient.Terminal, error) {
 	return terminal, nil
 }
 
-// terminalEnvironment lets the client start when op itself runs in a Herdr
-// pane, where HERDR_ENV=1 makes Herdr refuse to nest. Under WSL a Windows
-// program can inherit that from Windows, so WSLENV has to pass on the
-// replacement. Other variables stay, because they may name the session.
+// hiddenFromHerdr are variables the client must not see as op has them. TMUX
+// would make it treat the remote terminal as tmux, and HERDR_ENV=1, which op has
+// in a Herdr pane, makes it refuse to nest.
+var hiddenFromHerdr = []string{"OP_API_TOKEN", "TMUX", "TMUX_PANE", "HERDR_ENV"}
+
+// terminalEnvironment returns environment for the client. Under WSL a Windows
+// program also inherits variables from Windows. Naming one in WSLENV without
+// flags replaces it there, or removes it if it is not set here. Other Herdr
+// variables stay, because they may name the session.
 func terminalEnvironment(environment []string) []string {
 	var shared []string
 	for _, entry := range environment {
@@ -44,8 +49,8 @@ func terminalEnvironment(environment []string) []string {
 	}
 	shared = slices.DeleteFunc(shared, func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "/")
-		return name == "" || name == "HERDR_ENV"
+		return name == "" || slices.Contains(hiddenFromHerdr, name)
 	})
-	return append(ptyclient.Environment(environment, "HERDR_ENV", "WSLENV"),
-		"HERDR_ENV=0", "WSLENV="+strings.Join(append(shared, "HERDR_ENV"), ":"))
+	return append(ptyclient.Environment(environment, append([]string{"WSLENV"}, hiddenFromHerdr...)...),
+		"HERDR_ENV=0", "WSLENV="+strings.Join(append(shared, hiddenFromHerdr...), ":"))
 }

@@ -100,3 +100,18 @@ func TestFocusPaneReportsAMissingPane(t *testing.T) {
 		t.Fatalf("FocusPane() error = %v, want the layout error", err)
 	}
 }
+
+func TestStepsToAcrossGaps(t *testing.T) {
+	// What Herdr reports without pane borders.
+	panes := []layoutPane{
+		{"w1:p1", paneRect{0, 0, 59, 40}},
+		{"w1:p2", paneRect{60, 0, 60, 19}},
+		{"w1:p3", paneRect{60, 20, 60, 20}},
+	}
+	for pane, want := range map[string]string{"w1:p1": "left w1:p2", "w1:p2": "up w1:p3", "w1:p3": "down w1:p2"} {
+		steps := stepsTo(pane, panes)
+		if len(steps) != 2 || steps[0].direction+" "+steps[0].from != want {
+			t.Errorf("stepsTo(%s) = %+v, want %s first", pane, steps, want)
+		}
+	}
+}
