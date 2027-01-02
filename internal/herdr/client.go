@@ -69,8 +69,10 @@ type workspaceRecord struct {
 }
 
 type paneRecord struct {
-	ID    string `json:"pane_id"`
-	TabID string `json:"tab_id"`
+	ID          string `json:"pane_id"`
+	TabID       string `json:"tab_id"`
+	WorkspaceID string `json:"workspace_id"`
+	Focused     bool   `json:"focused"`
 }
 
 func (c Client) executable() string {
@@ -219,6 +221,23 @@ func (c Client) Panes(ctx context.Context, workspaceID string) ([]string, error)
 		ids = append(ids, pane.ID)
 	}
 	return ids, nil
+}
+
+// focusedPane returns the session's focused pane, which has no ID when nothing
+// is focused.
+func (c Client) focusedPane(ctx context.Context) (paneRecord, error) {
+	var decoded struct {
+		Panes []paneRecord `json:"panes"`
+	}
+	if err := c.call(ctx, &decoded, "pane", "list"); err != nil {
+		return paneRecord{}, err
+	}
+	for _, pane := range decoded.Panes {
+		if pane.Focused {
+			return pane, nil
+		}
+	}
+	return paneRecord{}, nil
 }
 
 // PaneExists reports whether the session has a pane with exactly this ID.

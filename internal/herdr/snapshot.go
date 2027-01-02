@@ -2,6 +2,7 @@ package herdr
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +34,9 @@ func activityFor(status string) domain.AgentActivity {
 
 // Snapshot reads the Herdr session into the shape the dashboard renders for
 // tmux. Every workspace becomes a window and every agent becomes a classified
-// pane, so the existing tree, badges, and waiting count work unchanged.
+// pane, so the existing tree, badges, and waiting count work unchanged. The
+// focused pane is listed even without an agent, so that a client can open a
+// terminal where the operator is. Other plain terminals are left out.
 func (c Client) Snapshot(ctx context.Context) (domain.TmuxSnapshot, []domain.PaneAgentState, error) {
 	workspaces, err := c.ListWorkspaces(ctx)
 	if err != nil {
@@ -68,17 +71,27 @@ func (c Client) Snapshot(ctx context.Context) (domain.TmuxSnapshot, []domain.Pan
 			ForegroundCommand: agent.Name, Activity: activityFor(agent.Status), Detail: agent.Title,
 		})
 	}
-	withAgents := make([]domain.TmuxWindow, 0, len(panesByWorkspace))
+	focused, err := c.focusedPane(ctx)
+	if err != nil {
+		return domain.TmuxSnapshot{}, nil, err
+	}
+	isFocused := func(pane domain.TmuxPane) bool { return pane.ID == focused.ID }
+	if focused.ID != "" && !slices.ContainsFunc(panesByWorkspace[focused.WorkspaceID], isFocused) {
+		panesByWorkspace[focused.WorkspaceID] = append(panesByWorkspace[focused.WorkspaceID], domain.TmuxPane{
+			ID: focused.ID, CurrentCommand: "terminal", Active: true,
+		})
+	}
+	listedWindows := make([]domain.TmuxWindow, 0, len(panesByWorkspace))
 	for index := range windows {
 		panes := panesByWorkspace[windows[index].ID]
 		if len(panes) == 0 {
 			continue
 		}
 		windows[index].Panes = panes
-		windows[index].Index = len(withAgents) + 1
-		withAgents = append(withAgents, windows[index])
+		windows[index].Index = len(listedWindows) + 1
+		listedWindows = append(listedWindows, windows[index])
 	}
-	windows = withAgents
+	windows = listedWindows
 	return domain.TmuxSnapshot{CapturedAt: time.Now(), Session: &domain.TmuxSession{ID: "herdr", Name: "herdr", Mode: domain.ProjectOpenModeHerdr, Attached: true, Windows: windows}}, agents, nil
 }
 

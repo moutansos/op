@@ -1027,7 +1027,8 @@ recent tmux refresh, because each tmux snapshot runs a few tmux commands per win
 successful snapshot remains visible and is marked stale if a refresh fails.
 
 The Tmux panel and `op agents` also list running Herdr workspaces and Rex
-sessions, under the name of the multiplexer they belong to. `GET /v1/tmux` returns them in
+sessions, under the name of the multiplexer they belong to. For Herdr, the panel lists the panes with
+an agent and the focused pane. `GET /v1/tmux` returns them in
 `workspaces`, and `GET /v1/state` sets `mode` on every window. Selecting a pane works for all of
 them. The process tree covers Rex terminals only when `op` runs on the same system as Rex, so not
 from WSL, and never covers Herdr.
