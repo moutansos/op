@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/moutansos/op/internal/domain"
+	"github.com/moutansos/op/internal/herdr"
 	"github.com/moutansos/op/internal/parent"
 	"github.com/moutansos/op/internal/parent/parenttest"
 )
@@ -165,6 +167,20 @@ func TestTerminalOpensAHerdrPane(t *testing.T) {
 	expectFrame(t, conn, websocket.MessageText, "ready")
 }
 
+func TestTerminalLogsWhyItFailed(t *testing.T) {
+	logs := &logBuffer{}
+	_, url := terminalServer(t, logs, func(string, terminalSize) (Terminal, error) {
+		terminal := newFakeTerminal()
+		terminal.exit = errors.New("server is shutting down")
+		terminal.output.Close()
+		return terminal, nil
+	})
+	expectClose(t, dialTerminal(t, url, nil, terminalHello), websocket.StatusInternalError)
+	parenttest.Eventually(t, "the cause", func() bool {
+		return strings.Contains(logs.String(), "terminal closed") && strings.Contains(logs.String(), "server is shutting down")
+	})
+}
+
 func TestTerminalCloseCodes(t *testing.T) {
 	for _, test := range []struct {
 		name, hello string
@@ -180,6 +196,8 @@ func TestTerminalCloseCodes(t *testing.T) {
 		{name: "Rex pane", hello: `{"paneId":"rex-1","cols":80,"rows":24}`, want: closeInvalidPane},
 		{name: "attach fails", hello: terminalHello, want: websocket.StatusInternalError,
 			terminal: func() (Terminal, error) { return nil, errors.New("no pty") }},
+		{name: "replaced while attaching", hello: terminalHello, want: websocket.StatusNormalClosure,
+			terminal: func() (Terminal, error) { return nil, fmt.Errorf("attach: %w", herdr.ErrReplaced) }},
 		{name: "detached", hello: terminalHello, want: websocket.StatusNormalClosure,
 			terminal: func() (Terminal, error) { f := newFakeTerminal(); f.output.Close(); return f, nil }},
 		{name: "client crashed", hello: terminalHello, want: websocket.StatusInternalError,

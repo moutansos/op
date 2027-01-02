@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -24,6 +25,9 @@ const (
 	// silently sends none.
 	maxTerminalCells = 40_000
 )
+
+// ErrReplaced means another controller took the pane while Attach was waiting.
+var ErrReplaced = errors.New("another terminal took over the pane")
 
 // Terminal controls one existing pane through "herdr terminal session control".
 // Herdr exchanges JSON lines over pipes, which reach a Windows Herdr from WSL
@@ -95,22 +99,24 @@ func (c Client) Attach(ctx context.Context, paneID string, cols, rows int) (*Ter
 	}
 	go func() {
 		defer close(terminal.exited)
-		closed, reason := terminal.receive(stdout)
-		if !closed {
-			// Without a closing record the stream broke, or never started.
-			select {
-			case <-terminal.closing:
-			default:
-				terminal.kill()
-			}
+		reason, streamErr := terminal.receive(stdout)
+		if streamErr != nil {
+			// Nothing reads the output any more, so do not let Herdr block on it.
+			_ = stdout.Close()
+			terminal.release()
 		}
+		expire := time.AfterFunc(terminalReleaseTimeout, terminal.kill)
 		waitErr := command.Wait()
+		expire.Stop()
 		switch {
-		case !closed && waitErr != nil:
+		case streamErr != nil && !errors.Is(streamErr, io.EOF):
+			terminal.err = fmt.Errorf("read herdr output: %w", streamErr)
+		case streamErr != nil && waitErr != nil:
 			terminal.err = cliError(waitErr, stderr.String())
-		case !closed:
+		case streamErr != nil:
 			terminal.err = errors.New("herdr ended the terminal without a reason")
-		case strings.Contains(reason, "shutting down"):
+		case strings.Contains(reason, "shutting down"), strings.Contains(reason, "live update"):
+			// The pane comes back, so the client should too.
 			terminal.err = errors.New(reason)
 		default:
 			terminal.reason = reason
@@ -128,6 +134,9 @@ func (c Client) Attach(ctx context.Context, paneID string, cols, rows int) (*Ter
 		if strings.Contains(terminal.reason, "not found") {
 			return nil, domain.ResourceError(domain.ErrorCodeNotFound, op, paneID, "herdr pane was not found", errors.New(terminal.reason))
 		}
+		if strings.Contains(terminal.reason, "taken over") {
+			return nil, domain.ResourceError(domain.ErrorCodeConflict, op, paneID, ErrReplaced.Error(), ErrReplaced)
+		}
 		return nil, DependencyError(op, "attach to herdr pane", errors.New(terminal.reason))
 	case <-ctx.Done():
 		_ = terminal.Close()
@@ -135,14 +144,14 @@ func (c Client) Attach(ctx context.Context, paneID string, cols, rows int) (*Ter
 	}
 }
 
-// receive passes on frames until the stream ends. It reports whether Herdr
-// said why, and what it said.
-func (t *Terminal) receive(stdout io.Reader) (closed bool, reason string) {
+// receive passes on frames until Herdr says why the terminal closed. It returns
+// an error if the output ends or breaks without that.
+func (t *Terminal) receive(stdout io.Reader) (reason string, err error) {
 	decoder := json.NewDecoder(stdout)
 	for {
 		var record terminalRecord
 		if err := decoder.Decode(&record); err != nil {
-			return false, ""
+			return "", err
 		}
 		switch record.Type {
 		case "terminal.frame":
@@ -151,7 +160,7 @@ func (t *Terminal) receive(stdout io.Reader) (closed bool, reason string) {
 			case <-t.closing:
 			}
 		case "terminal.closed":
-			return true, record.Reason
+			return record.Reason, nil
 		}
 	}
 }
@@ -209,12 +218,7 @@ func (t *Terminal) Wait() (string, error) {
 func (t *Terminal) Close() error {
 	t.close.Do(func() {
 		close(t.closing)
-		// Asking first matters under WSL, where killing the process here does
-		// not reliably end the Windows one. The deadline also frees a Write
-		// that Herdr stopped reading.
-		_ = t.input.SetWriteDeadline(time.Now().Add(terminalReleaseTimeout / 3))
-		_ = t.send(terminalCommand{Type: "terminal.release"})
-		_ = t.input.Close()
+		t.release()
 		select {
 		case <-t.exited:
 		case <-time.After(terminalReleaseTimeout):
@@ -223,4 +227,13 @@ func (t *Terminal) Close() error {
 		}
 	})
 	return nil
+}
+
+// release asks Herdr to let go of the pane. Asking matters under WSL, where
+// killing the process here does not reliably end the Windows one. The deadline
+// also frees a Write that Herdr stopped reading.
+func (t *Terminal) release() {
+	_ = t.input.SetWriteDeadline(time.Now().Add(terminalReleaseTimeout / 3))
+	_ = t.send(terminalCommand{Type: "terminal.release"})
+	_ = t.input.Close()
 }

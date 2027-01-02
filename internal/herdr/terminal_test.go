@@ -36,6 +36,9 @@ func fakeHerdr(mode string, args []string) {
 	case "missing":
 		closed("terminal session control failed: terminal target w1:p9 not found")
 		return
+	case "replaced":
+		closed("terminal attach taken over")
+		return
 	case "old":
 		fmt.Fprintln(os.Stderr, "error: unrecognized subcommand 'session'")
 		os.Exit(2)
@@ -71,6 +74,15 @@ func fakeHerdr(mode string, args []string) {
 			case "shutdown":
 				closed("server is shutting down")
 				return
+			case "update":
+				closed("live update in progress; reconnect after handoff completes")
+				return
+			case "garbage":
+				fmt.Println("warning: not JSON")
+				continue
+			case "linger":
+				closed("detached")
+				time.Sleep(time.Minute)
 			case "crash":
 				os.Exit(3)
 			default:
@@ -141,10 +153,13 @@ func TestTerminalReportsWhyItEnded(t *testing.T) {
 	}{
 		"takeover": {reason: "terminal attach taken over"},
 		"shutdown": {fails: true},
+		"update":   {fails: true},
 		"crash":    {fails: true},
+		"garbage":  {fails: true},
+		"linger":   {reason: "detached"},
 	} {
 		t.Run(input, func(t *testing.T) {
-			terminal, _, err := attachFake(t, "echo", 80, 24)
+			terminal, released, err := attachFake(t, "echo", 80, 24)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,18 +172,27 @@ func TestTerminalReportsWhyItEnded(t *testing.T) {
 			if reason, err := terminal.Wait(); reason != want.reason || (err != nil) != want.fails {
 				t.Fatalf("ended with %q, %v; want %+v", reason, err, want)
 			}
+			if input == "garbage" {
+				if _, err := os.Stat(released); err != nil {
+					t.Fatalf("the pane was not released: %v", err)
+				}
+			}
 		})
 	}
 }
 
 func TestAttachFailures(t *testing.T) {
 	for mode, want := range map[string]domain.ErrorCode{
-		"missing": domain.ErrorCodeNotFound,
-		"old":     domain.ErrorCodeDependency,
+		"missing":  domain.ErrorCodeNotFound,
+		"replaced": domain.ErrorCodeConflict,
+		"old":      domain.ErrorCodeDependency,
 	} {
 		if _, _, err := attachFake(t, mode, 80, 24); domain.CodeOf(err) != want {
 			t.Errorf("%s: %v, want code %s", mode, err, want)
 		}
+	}
+	if _, _, err := attachFake(t, "replaced", 80, 24); !errors.Is(err, ErrReplaced) {
+		t.Errorf("replaced: %v", err)
 	}
 	_, _, err := attachFake(t, "old", 80, 24)
 	var failure *domain.Error
