@@ -246,11 +246,15 @@ func (c Client) PaneExists(ctx context.Context, paneID string) (bool, error) {
 		Pane paneRecord `json:"pane"`
 	}
 	err := c.call(ctx, &decoded, "pane", "get", paneID)
-	var reported *apiError
-	if errors.As(err, &reported) && reported.code == "pane_not_found" {
+	if paneNotFound(err) {
 		return false, nil
 	}
 	return err == nil && decoded.Pane.ID == paneID, err
+}
+
+func paneNotFound(err error) bool {
+	var reported *apiError
+	return errors.As(err, &reported) && reported.code == "pane_not_found"
 }
 
 func (c Client) call(ctx context.Context, into any, args ...string) error {

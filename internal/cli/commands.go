@@ -653,7 +653,8 @@ func (r *runner) serverOptions(service domain.Service) (server.Options, *notify.
 	tmuxConfig := tmux.ManagerConfig{Session: r.config.Tmux.Session, Socket: r.config.Tmux.Socket}
 	options.AttachTerminal = func(ctx context.Context, paneID, windowID string, cols, rows int) (server.Terminal, error) {
 		if herdr.IsPaneID(paneID) {
-			return herdr.Client{}.Attach(ctx, paneID, cols, rows)
+			// Selecting the pane found the server and focused the pane.
+			return herdr.Client{}.Attach(cols, rows)
 		}
 		return tmux.Attach(ctx, tmuxConfig, windowID, cols, rows)
 	}

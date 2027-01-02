@@ -17,15 +17,17 @@ func (Session) OwnsPane(paneID string) bool { return IsPaneID(paneID) }
 // SelectPane focuses a pane in Herdr's own client.
 func (s Session) SelectPane(ctx context.Context, paneID string) (domain.SelectPaneResult, error) {
 	const op = "herdr.select_pane"
-	// Focusing falls back to the workspace, which would hide a missing pane.
 	exists, err := s.Client.PaneExists(ctx, paneID)
 	if err != nil {
 		return domain.SelectPaneResult{}, DependencyError(op, "find herdr pane", err)
 	}
-	if !exists {
-		return domain.SelectPaneResult{}, domain.ResourceError(domain.ErrorCodeNotFound, op, paneID, "herdr pane was not found", nil)
+	if exists {
+		err = s.Client.FocusPane(ctx, paneID)
 	}
-	if err := s.Client.FocusPane(ctx, paneID); err != nil {
+	if !exists || paneNotFound(err) {
+		return domain.SelectPaneResult{}, domain.ResourceError(domain.ErrorCodeNotFound, op, paneID, "herdr pane was not found", err)
+	}
+	if err != nil {
 		return domain.SelectPaneResult{}, DependencyError(op, "focus herdr pane", err)
 	}
 	return domain.SelectPaneResult{

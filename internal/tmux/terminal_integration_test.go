@@ -11,10 +11,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/moutansos/op/internal/ptyclient"
 )
 
 // readUntil collects what the terminal draws until it contains want.
-func readUntil(t *testing.T, terminal *Terminal, want string) {
+func readUntil(t *testing.T, terminal *ptyclient.Terminal, want string) {
 	t.Helper()
 	found := make(chan bool, 1)
 	go func() {
